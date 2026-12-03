@@ -119,16 +119,18 @@ JS_ERC = "return await eda.sch_Drc.check(false, false, true);"
 JS_IMPORT = "return await eda.pcb_Document.importChanges();"
 JS_LAYOUT = "return await eda.pcb_Document.autoLayout();"
 JS_ROUTE = """
-return await eda.pcb_Document.autoRouting({ layers: [EPCB_LayerId.BOTTOM] });
+return await eda.pcb_Document.autoRouting({ layers: [2] });
 """
 JS_DRC = "return await eda.pcb_Drc.check(false, false, true);"
 JS_RULES = """
 return {
   configName: await eda.pcb_Drc.getCurrentRuleConfigurationName(),
   config: await eda.pcb_Drc.getCurrentRuleConfiguration(),
-  netRules: await eda.pcb_Drc.getNetRules()
+  netRules: await eda.pcb_Drc.getNetRules(),
+  netByNetRules: await eda.pcb_Drc.getNetByNetRules()
 };
 """
+
 JS_INFO = "return await eda.dmt_Project.getCurrentProjectInfo();"
 
 
@@ -201,7 +203,7 @@ def step_drc(b: Bridge) -> None:
 
 def step_rules(b: Bridge) -> None:
     save("easyeda_rules.json", b.run(JS_RULES))
-    print("  Open output/easyeda_rules.json and find where track width is stored. Note it for Sprint 2.")
+    print("  EasyEDA rules saved to output/easyeda_rules.json")
 
 
 STEPS = {"check": step_check, "parts": step_parts, "sch": step_sch, "erc": step_erc,

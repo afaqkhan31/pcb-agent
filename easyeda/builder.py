@@ -127,6 +127,51 @@ def js_net_classes(classes: dict[str, list[str]]) -> str:
                       for k, v in classes.items())
     return f"const out = [];\n{calls}\nreturn out;"
 
+def js_apply_net_rules(netlist: Netlist) -> str:
+    assignments = []
+
+    for net in netlist.nets:
+        profile = (
+            "power_12"
+            if net.net_class.lower() in ("power", "ground")
+            else "signal_08"
+        )
+        assignments.append({
+            "name": net.name,
+            "Track": profile
+        })
+
+    return f"""
+const assignments = {js_value(assignments)};
+const rules = await eda.pcb_Drc.getNetRules();
+
+const missing = assignments
+    .filter(a => !rules.some(r => r.name === a.name))
+    .map(a => a.name);
+
+if (missing.length) {{
+    throw new Error("Missing net rules: " + missing.join(", "));
+}}
+
+for (const item of assignments) {{
+    const rule = rules.find(r => r.name === item.name);
+    rule.Track = item.Track;
+}}
+
+await eda.pcb_Drc.overwriteNetRules(rules);
+
+const updated = await eda.pcb_Drc.getNetRules();
+const mismatches = assignments.filter(a => {{
+    const rule = updated.find(r => r.name === a.name);
+    return !rule || rule.Track !== a.Track;
+}});
+
+if (mismatches.length) {{
+    throw new Error("Net-rule verification failed");
+}}
+
+return assignments;
+"""
 
 # ------------------------------------------------------------------ stages
 def stage_parts(b: Bridge, netlist: Netlist) -> bool:
@@ -183,6 +228,7 @@ def stage_erc(b: Bridge, netlist: Netlist) -> bool:
 def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  import from schematic:", b.run(JS_IMPORT))
     print("  net classes:", b.run(js_net_classes(net_classes(netlist))))
+    print("  applied trace profiles:", b.run(js_apply_net_rules(netlist)))
 
     widths = net_widths(netlist)
     print("  trace widths to set in Design Rules (mm):",

@@ -6,9 +6,13 @@
   python -m pipeline --example dual_rail      offline demo from examples/ (no API key needed)
   python -m pipeline --example dual_rail --easyeda   ...and build it in EasyEDA Pro
   python -m pipeline --list                   list the offline examples
+  python -m pipeline --prompt "..." --source  Sourcing Agent finds + verifies LCSC numbers for parts
+                                              that have none (needs Gemini AND the EasyEDA bridge)
+  add --no-pin-check with --source if EasyEDA has no schematic page open (pin names then NOT verified)
 
 Outputs go to output/<name>/: spec.json, plan.json, netlist.json, bom.csv, design_report.md,
-agent_log.json (every stage: start time, seconds, result, errors).
+agent_log.json (every stage: start time, seconds, result, errors), and with --source also
+sourcing_log.json (accepted and rejected LCSC proposals with reasons).
 """
 from __future__ import annotations
 
@@ -103,7 +107,7 @@ def _easyeda_stage(log: AgentLog, netlist, name: str) -> bool:
 
 # ------------------------------------------------------------------ run
 def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: bool,
-        easyeda: bool, log: AgentLog) -> int:
+        easyeda: bool, log: AgentLog, source_lcsc: bool = False, check_pins: bool = True) -> int:
     log.name = name
     out = Path("output") / name
 
@@ -118,6 +122,21 @@ def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: b
         st["detail"] = f"{source}: " + ", ".join(design.netlist.blocks)
     log.designer_log = list(dlog)
     explanation = plan.explanation
+
+    if source_lcsc:                                     # Sourcing Agent: parts that have no LCSC number
+        from agents.sourcing_agent import apply_result, print_summary, save_result, source_parts
+        with log.stage("sourcing") as st:
+            sourced = source_parts(design.netlist, check_pins=check_pins)
+            design.netlist = apply_result(design.netlist, sourced)
+            out.mkdir(parents=True, exist_ok=True)
+            save_result(sourced, out)
+            st["detail"] = (f"{len(sourced.accepted)} accepted, {len(sourced.rejected)} rejected, "
+                            f"{len(sourced.unresolved)} not found")
+            if sourced.unresolved:
+                st["status"] = "partial"
+        print("\nSourcing Agent:")
+        print_summary(sourced)
+        dlog = list(dlog) + sourced.log                 # shows up in design_report.md "Agent log"
 
     with log.stage("bom") as st:
         bom = make_bom(design.netlist)
@@ -193,7 +212,8 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             spec = Spec.model_validate(data["spec"])
             plan = DesignPlan.model_validate(data["plan"])
             st["detail"] = f"loaded from examples/{args.example}.json"
-        return run(args.example, data["request"], spec, plan, False, args.easyeda, log)
+        return run(args.example, data["request"], spec, plan, False, args.easyeda, log,
+                   args.source, not args.no_pin_check)
 
     if args.prompt:
         from agents.spec_agent import analyze_prompt
@@ -209,7 +229,8 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
                 print("  ?", q)
             print("Add the answers to your prompt and run again.")
             return _needs_detail(spec, log)
-        return run(_slug(spec.summary), args.prompt, spec, None, not args.no_llm, args.easyeda, log)
+        return run(_slug(spec.summary), args.prompt, spec, None, not args.no_llm, args.easyeda, log,
+                   args.source, not args.no_pin_check)
 
     from agents.spec_agent import interview
     with log.stage("spec") as st:
@@ -218,7 +239,8 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
     if spec.missing_fields:
         print("\nStill missing:", ", ".join(spec.missing_fields), "- can't design yet.")
         return _needs_detail(spec, log)
-    return run(_slug(spec.summary), conversation, spec, None, not args.no_llm, args.easyeda, log)
+    return run(_slug(spec.summary), conversation, spec, None, not args.no_llm, args.easyeda, log,
+               args.source, not args.no_pin_check)
 
 
 def main() -> int:
@@ -228,6 +250,10 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="list offline examples")
     ap.add_argument("--no-llm", action="store_true", help="design with rules instead of Gemini")
     ap.add_argument("--easyeda", action="store_true", help="build the result in EasyEDA Pro")
+    ap.add_argument("--source", action="store_true",
+                    help="Sourcing Agent: find and verify LCSC numbers for parts that have none")
+    ap.add_argument("--no-pin-check", action="store_true",
+                    help="with --source: skip the pin-name check (pin names are then NOT verified)")
     args = ap.parse_args()
 
     if args.list:

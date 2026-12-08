@@ -135,3 +135,110 @@ def test_missing_routing_counts_rejected():
     assert routing_complete({
         "failedNets": []
     }) is False
+
+def test_failed_routing_nets_extracted():
+    from easyeda.builder import failed_routing_nets
+
+    result = {
+        "failedNets": ["GND", "VIN", "5V"]
+    }
+
+    assert failed_routing_nets(result) == ["GND", "VIN", "5V"]
+
+
+def test_failed_routing_nets_empty():
+    from easyeda.builder import failed_routing_nets
+
+    assert failed_routing_nets({"failedNets": []}) == []
+
+
+def test_manual_jumper_plan_connects_disconnected_pads():
+    from easyeda.connectivity import plan_manual_jumpers
+
+    nets = {
+        "GND": [
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 0, "y": 0},
+                "num": "1",
+                "parentId": "A",
+                "globalIndex": "pad1"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 10, "y": 0},
+                "num": "2",
+                "parentId": "B",
+                "globalIndex": "pad2"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 20, "y": 0},
+                "num": "3",
+                "parentId": "C",
+                "globalIndex": "pad3"
+            }
+        ]
+    }
+
+    result = plan_manual_jumpers(nets, ["GND"])
+
+    assert result["required_jumpers"] == 2
+    assert result["planned_jumpers"] == 2
+    assert len(result["jumpers"]) == 2
+    assert result["unresolved_nets"] == []
+
+
+def test_manual_jumper_plan_respects_limit():
+    from easyeda.connectivity import plan_manual_jumpers
+
+    nets = {
+        "GND": [
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 0, "y": 0},
+                "num": "1",
+                "parentId": "A"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 10, "y": 0},
+                "num": "2",
+                "parentId": "B"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 20, "y": 0},
+                "num": "3",
+                "parentId": "C"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 30, "y": 0},
+                "num": "4",
+                "parentId": "D"
+            },
+            {
+                "pcbItemPrimitiveType": "Pad",
+                "center": {"x": 40, "y": 0},
+                "num": "5",
+                "parentId": "E"
+            }
+        ]
+    }
+
+    result = plan_manual_jumpers(nets, ["GND"], max_jumpers=3)
+
+    assert result["required_jumpers"] == 4
+    assert result["planned_jumpers"] == 3
+    assert len(result["jumpers"]) == 3
+    assert result["unresolved_nets"] == ["GND"]
+
+
+def test_manual_jumper_plan_reports_missing_net():
+    from easyeda.connectivity import plan_manual_jumpers
+
+    result = plan_manual_jumpers({}, ["UNKNOWN"])
+
+    assert result["planned_jumpers"] == 0
+    assert result["unresolved_nets"] == ["UNKNOWN"]

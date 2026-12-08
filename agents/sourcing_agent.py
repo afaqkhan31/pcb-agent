@@ -3,15 +3,18 @@
 When a netlist has a part without an LCSC number (for example a resistor value that is not in
 `lcsc_by_value`, or a part that is not in the catalog), this agent:
 
-  1. asks Gemini (with Google Search) for up to MAX_CANDIDATES LCSC numbers;
-  2. checks every proposal with plain code before it can be used:
+  1. searches EasyEDA's own part library (through the bridge) for real parts. This needs no
+     Google Search and no paid API: Gemini's Google Search tool is not available on the free tier;
+  2. lets Gemini (plain generation, no tools) pick up to MAX_CANDIDATES from that list. If Gemini
+     is down, the first search results are used instead. A number that is not in the list is dropped;
+  3. checks every proposal with plain code before it can be used:
        - the number is not already the catalog's number for a different part,
        - the number is not already chosen for another part in this run,
        - EasyEDA has it (exists), the footprint is through-hole, and the symbol's pin names
          match the pins of our part;
-  3. keeps the first proposal that passes and logs every rejected proposal with its reason.
+  4. keeps the first proposal that passes and logs every rejected proposal with its reason.
 
-Gemini only PROPOSES. Code decides. The LLM never writes EasyEDA code: the JavaScript below is
+Gemini only RANKS real search results. Code decides. The LLM never writes EasyEDA code: the JavaScript below is
 a fixed template filled in by Python.
 
   python -m agents.sourcing_agent output/dual_rail/netlist.json
@@ -40,22 +43,24 @@ from easyeda.builder import compare_pins
 from easyeda.spike import JS_FIND, js_parts, looks_smd
 
 MAX_CANDIDATES = 3
+MAX_RETRIEVED = 30                      # candidates handed to Gemini per part
 LCSC_RE = re.compile(r"\bC\d{4,9}\b")
+LCSC_FULL = re.compile(r"C\d{4,9}")
 
 SearchFn = Callable[[str, str], str]               # (prompt, system) -> Gemini's text answer
+RetrieveFn = Callable[["Need"], list[dict]]        # Need -> real parts {lcsc, name, footprint, description}
 VerifyFn = Callable[[list[str]], dict[str, dict]]  # LCSC ids -> {id: EasyEDA info}
 
-SYSTEM_PROMPT = f"""You find LCSC part numbers for a tool that makes hand-etched, single-layer
-through-hole PCBs. Use Google Search on lcsc.com (and jlcpcb.com part pages if needed).
+RANK_SYSTEM = f"""You choose parts for a tool that makes hand-etched, single-layer through-hole PCBs.
+You are given a numbered list of REAL parts from the EasyEDA / LCSC library. Choose from that list only.
 
 Rules:
 - Through-hole only (leaded, axial, radial, DIP, TO-220, screw terminal). Never surface-mount
   (0402, 0603, 0805, SOT, SOIC, ...).
-- Give an LCSC number (the letter C followed by digits, for example C474881) only if you saw it on
-  a search result or product page. Never guess or invent one.
+- Copy LCSC numbers exactly from the list. Never write a number that is not in the list.
 - Give at most {MAX_CANDIDATES} candidates, best first, one per line, in exactly this format:
   C123456 | manufacturer part number | one short reason
-- If you cannot find one, answer exactly: NONE
+- If none of them fits, answer exactly: NONE
 """
 
 
@@ -209,9 +214,57 @@ def check_candidate(need: Need, lcsc: str, info: dict | None,
     return problems, notes
 
 
+# ------------------------------------------------------------------ search helpers (tested)
+def search_queries(need: Need) -> list[str]:
+    """Keyword searches for EasyEDA's library, most specific first (plain code, no LLM)."""
+    p = need.part
+    queries: list[str] = []
+    if not need.key.upper().startswith("RES-"):
+        queries.append(need.key)                                  # a real MPN such as LM317T
+    queries.append(f"{need.value} {p.description}")
+    queries.append(f"{need.value} {p.package or ''} through hole")
+    if need.key.upper().startswith("RES-"):
+        queries.append(f"{need.value.split()[0]} ohm axial resistor")
+    out: list[str] = []
+    for q in queries:
+        q = " ".join(q.split())
+        if q and q not in out:
+            out.append(q)
+    return out
+
+
+def is_pseudo_number(lcsc: str) -> bool:
+    """EasyEDA's fuzzy search can return community pseudo-numbers (C99xxxxxxx), not real LCSC parts."""
+    digits = lcsc[1:]
+    return digits.startswith("99") and len(digits) >= 8
+
+
+def build_rank_prompt(need: Need, candidates: list[dict]) -> str:
+    lines = [f"{i}. {c['lcsc']} | {c.get('name') or '?'} | {c.get('footprint') or '?'} | "
+             f"{(c.get('description') or '')[:100]}" for i, c in enumerate(candidates, 1)]
+    return build_prompt(need) + "\n\nReal parts found in the EasyEDA library:\n" + "\n".join(lines)
+
+
+def rank_candidates(need: Need, candidates: list[dict], rank: SearchFn | None = None) -> str:
+    """Gemini (no tools) picks from the REAL list. Anything not in the list is dropped. If Gemini
+    fails, the first results are used, so the agent still works without it."""
+    allowed = {c["lcsc"] for c in candidates}
+    try:
+        text = (rank or _gemini_rank)(build_rank_prompt(need, candidates), RANK_SYSTEM)
+    except Exception as e:                          # quota, no key, network...
+        why = f"ranking unavailable: {type(e).__name__}"
+        return "\n".join(f"{c['lcsc']} | {c.get('name') or '?'} | first search results ({why})"
+                          for c in candidates[:MAX_CANDIDATES])
+    chosen = [n for n in extract_lcsc(text) if n in allowed][:MAX_CANDIDATES]
+    if not chosen:
+        return "NONE"
+    by_id = {c["lcsc"]: c for c in candidates}
+    return "\n".join(f"{n} | {by_id[n].get('name') or '?'} | picked by Gemini" for n in chosen)
+
+
 # ------------------------------------------------------------------ Gemini + EasyEDA (not unit-tested)
-def _gemini_search(contents: str, system: str, tries: int = 3) -> str:
-    """Gemini with Google Search. Retries when the free tier is busy (429/500/503)."""
+def _gemini_rank(contents: str, system: str, tries: int = 3) -> str:
+    """Plain Gemini generation, NO tools (works on the free tier). Retries on 429/500/503."""
     from google.genai import errors, types
 
     from agents.llm import MODEL, client
@@ -221,11 +274,7 @@ def _gemini_search(contents: str, system: str, tries: int = 3) -> str:
             response = client.models.generate_content(
                 model=MODEL,
                 contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                    temperature=0.1,
-                ),
+                config=types.GenerateContentConfig(system_instruction=system, temperature=0.1),
             )
             return response.text or ""
         except errors.APIError as e:
@@ -235,6 +284,36 @@ def _gemini_search(contents: str, system: str, tries: int = 3) -> str:
             else:
                 raise
     return ""
+
+
+def js_library_search(query: str, limit: int = 20) -> str:
+    """Keyword search in EasyEDA's system library. Fixed template, no // comments."""
+    return f"""
+const items = await eda.lib_Device.search({js_value(query)}, undefined, undefined, undefined, {int(limit)}, 1);
+return (items || []).map(d => ({{ lcsc: d.supplierId, name: d.name, footprint: d.footprintName || (d.footprint && d.footprint.name), description: d.description }}));
+"""
+
+
+def bridge_retrieve(bridge: Bridge | None = None, limit: int = 20) -> RetrieveFn:
+    """Real parts from EasyEDA's library. BridgeError is NOT caught (no EasyEDA = nothing can be verified)."""
+    held = [bridge]
+
+    def retrieve(need: Need) -> list[dict]:
+        if held[0] is None:
+            held[0] = Bridge()
+        found: list[dict] = []
+        seen: set[str] = set()
+        for query in search_queries(need):
+            for item in held[0].run(js_library_search(query, limit)) or []:
+                lcsc = str(item.get("lcsc") or "").strip().upper()
+                if (not LCSC_FULL.fullmatch(lcsc) or is_pseudo_number(lcsc) or lcsc in seen
+                        or looks_smd(item.get("footprint"))):
+                    continue
+                seen.add(lcsc)
+                found.append({"lcsc": lcsc, "name": item.get("name"),
+                              "footprint": item.get("footprint"), "description": item.get("description")})
+        return found[:MAX_RETRIEVED]
+    return retrieve
 
 
 def js_probe_pins(lcsc: str) -> str:
@@ -275,17 +354,31 @@ def bridge_verifier(bridge: Bridge | None = None, check_pins: bool = True) -> Ve
 
 # ------------------------------------------------------------------ the agent
 def source_parts(netlist: Netlist, search: SearchFn | None = None, verify: VerifyFn | None = None,
-                 max_candidates: int = MAX_CANDIDATES, check_pins: bool = True) -> SourcingResult:
+                 max_candidates: int = MAX_CANDIDATES, check_pins: bool = True,
+                 retrieve: RetrieveFn | None = None, rank: SearchFn | None = None) -> SourcingResult:
     """Find and verify an LCSC number for every part that has none. Never raises for a
-    failed search; raises BridgeError if EasyEDA cannot be reached (nothing can be verified)."""
+    failed search; raises BridgeError if EasyEDA cannot be reached (nothing can be verified).
+
+    Default: `retrieve` (EasyEDA library search) then `rank` (Gemini, no tools). Passing `search`
+    replaces both with one function (prompt, system) -> text."""
     result = SourcingResult()
     needs = find_needs(netlist)
     if not needs:
         result.log.append("sourcing: every part already has an LCSC number")
         return result
 
-    search = search or _gemini_search
     verify = verify or bridge_verifier(check_pins=check_pins)
+    if search is None:
+        retrieve = retrieve or bridge_retrieve()
+
+        def search_for(need: Need) -> str:
+            candidates = retrieve(need)
+            result.log.append(f"sourcing: {need.label}: EasyEDA library search returned "
+                              f"{len(candidates)} through-hole candidate(s)")
+            return rank_candidates(need, candidates, rank) if candidates else "NONE"
+    else:
+        def search_for(need: Need) -> str:
+            return search(build_prompt(need), RANK_SYSTEM)
     chosen: dict[str, str] = {}                     # LCSC number -> part label, this run
 
     def reject(need: Need, lcsc: str, reason: str) -> None:
@@ -294,7 +387,9 @@ def source_parts(netlist: Netlist, search: SearchFn | None = None, verify: Verif
 
     for need in needs:
         try:
-            answer = search(build_prompt(need), SYSTEM_PROMPT)
+            answer = search_for(need)
+        except BridgeError:
+            raise                                   # no EasyEDA: nothing can be verified
         except Exception as e:                      # API down, no key, quota...
             result.unresolved.append(need.label)
             result.log.append(f"sourcing: {need.label}: search failed ({type(e).__name__}: {e})")
@@ -303,9 +398,9 @@ def source_parts(netlist: Netlist, search: SearchFn | None = None, verify: Verif
         proposals = extract_lcsc(answer)[:max_candidates]
         if not proposals:
             result.unresolved.append(need.label)
-            result.log.append(f"sourcing: {need.label}: Gemini proposed no LCSC number")
+            result.log.append(f"sourcing: {need.label}: no LCSC number was proposed")
             continue
-        result.log.append(f"sourcing: {need.label}: Gemini proposed {', '.join(proposals)}")
+        result.log.append(f"sourcing: {need.label}: proposed {', '.join(proposals)}")
 
         usable = []
         for lcsc in proposals:

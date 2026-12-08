@@ -50,6 +50,30 @@ def fake_verify(**by_id):
     return verify
 
 
+def part(lcsc, name="Resistor", footprint="Axial P10.16mm", description=""):
+    """One real part as the EasyEDA library search reports it."""
+    return {"lcsc": lcsc, "name": name, "footprint": footprint, "description": description}
+
+
+def fake_retrieve(*parts):
+    def retrieve(need):
+        return list(parts)
+    return retrieve
+
+
+class FakeBridge:
+    """Stands in for the EasyEDA bridge: returns one canned answer per run() call."""
+    def __init__(self, *answers):
+        self.answers, self.code = list(answers), []
+
+    def run(self, js):
+        self.code.append(js)
+        item = self.answers.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
 def one_part_netlist(key="RES-0.25W", value="2.7k"):
     return netlist_for_part(key, value)
 
@@ -179,7 +203,7 @@ def test_search_failure_is_logged_and_does_not_crash():
 
 def test_gemini_answer_without_numbers_is_unresolved():
     r = source_parts(one_part_netlist(), search=fake_search("NONE"), verify=fake_verify())
-    assert r.unresolved == ["RES-0.25W 2.7k"] and "proposed no LCSC number" in r.log[0]
+    assert r.unresolved == ["RES-0.25W 2.7k"] and "no LCSC number was proposed" in r.log[0]
 
 
 def test_at_most_max_candidates_are_looked_at():
@@ -258,7 +282,8 @@ def _run_pipeline(monkeypatch, *flags):
 
 def test_pipeline_source_fills_the_bom_and_writes_the_log(monkeypatch):
     _drop_resistor_numbers(monkeypatch)
-    monkeypatch.setattr(sa, "_gemini_search", fake_search("C100001 | UNI-ROYAL 120R | axial"))
+    monkeypatch.setattr(sa, "bridge_retrieve", lambda **kw: fake_retrieve(part("C100001")))
+    monkeypatch.setattr(sa, "_gemini_rank", fake_search("C100001 | UNI-ROYAL 120R | axial"))
     monkeypatch.setattr(sa, "bridge_verifier", lambda **kw: fake_verify(C100001=eda(name="Resistor 120Ω")))
     assert _run_pipeline(monkeypatch, "--source", "--no-pin-check") == 0
 
@@ -272,7 +297,7 @@ def test_pipeline_source_fills_the_bom_and_writes_the_log(monkeypatch):
 
 def test_pipeline_source_not_found_is_partial_and_the_bom_says_so(monkeypatch, capsys):
     _drop_resistor_numbers(monkeypatch)
-    monkeypatch.setattr(sa, "_gemini_search", fake_search("NONE"))
+    monkeypatch.setattr(sa, "bridge_retrieve", lambda **kw: fake_retrieve())
     monkeypatch.setattr(sa, "bridge_verifier", lambda **kw: fake_verify())
     assert _run_pipeline(monkeypatch, "--source", "--no-pin-check") == 0
     assert "still need an LCSC number" in capsys.readouterr().out
@@ -285,3 +310,116 @@ def test_pipeline_without_source_flag_never_calls_the_agent(monkeypatch):
         raise AssertionError("Sourcing Agent must not run without --source")
     monkeypatch.setattr(sa, "source_parts", boom)
     assert _run_pipeline(monkeypatch) == 0
+
+
+# ------------------------------------------------------------------ library search (no Google Search)
+def test_search_queries_use_the_value_and_have_no_duplicates():
+    need = find_needs(one_part_netlist("RES-0.25W", "2.7k"))[0]
+    qs = sa.search_queries(need)
+    assert qs and len(qs) == len(set(qs)) and all("2.7k" in q for q in qs)
+
+
+def test_search_queries_start_with_the_mpn_for_a_catalog_ic():
+    need = find_needs(one_part_netlist("LM317T", "LM317T"))[0]
+    assert sa.search_queries(need)[0] == "LM317T"
+
+
+def test_pseudo_numbers_are_recognised():
+    assert sa.is_pseudo_number("C99012345") and sa.is_pseudo_number("C990123456")
+    assert not sa.is_pseudo_number("C713997") and not sa.is_pseudo_number("C1523")
+
+
+def test_js_library_search_uses_the_documented_search_call():
+    js = sa.js_library_search('2.7k "axial"', 5)
+    assert "eda.lib_Device.search(" in js and "supplierId" in js and "//" not in js
+    assert '"2.7k \\"axial\\""' in js and ", 5, 1)" in js
+
+
+def test_bridge_retrieve_filters_pseudo_smd_duplicates_and_bad_ids():
+    items = [{"lcsc": "C100001", "name": "ok", "footprint": "Axial P10.16mm"},
+             {"lcsc": "C99123456", "name": "community", "footprint": "Axial"},
+             {"lcsc": "C100002", "name": "smd", "footprint": "R0603"},
+             {"lcsc": "", "name": "no number"},
+             {"lcsc": "ABC", "name": "junk"},
+             {"lcsc": "C100001", "name": "dup", "footprint": "Axial"}]
+    need = find_needs(one_part_netlist())[0]
+    bridge = FakeBridge(items, [], [], [])
+    got = sa.bridge_retrieve(bridge)(need)
+    assert [g["lcsc"] for g in got] == ["C100001"]
+    assert len(bridge.code) == len(sa.search_queries(need))
+
+
+def test_bridge_retrieve_lets_bridge_errors_through():
+    need = find_needs(one_part_netlist())[0]
+    with pytest.raises(BridgeError):
+        sa.bridge_retrieve(FakeBridge(BridgeError("no bridge")))(need)
+
+
+def test_rank_drops_numbers_that_were_not_in_the_search_results():
+    need = find_needs(one_part_netlist())[0]
+    text = sa.rank_candidates(need, [part("C100001"), part("C100002")],
+                              rank=lambda c, s: "C555555 | invented\nC100002 | real one")
+    assert sa.extract_lcsc(text) == ["C100002"]
+
+
+def test_rank_says_none_when_gemini_picks_nothing_real():
+    need = find_needs(one_part_netlist())[0]
+    assert sa.rank_candidates(need, [part("C100001")], rank=lambda c, s: "NONE") == "NONE"
+    assert sa.rank_candidates(need, [part("C100001")], rank=lambda c, s: "C555555 | invented") == "NONE"
+
+
+def test_rank_falls_back_to_the_first_results_when_gemini_fails():
+    need = find_needs(one_part_netlist())[0]
+
+    def boom(c, s):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+    cands = [part(f"C10000{i}") for i in range(1, 6)]
+    text = sa.rank_candidates(need, cands, rank=boom)
+    assert sa.extract_lcsc(text) == ["C100001", "C100002", "C100003"] and "ranking unavailable" in text
+
+
+def test_rank_prompt_lists_the_real_parts():
+    need = find_needs(one_part_netlist())[0]
+    prompt = sa.build_rank_prompt(need, [part("C100001", name="Res 2.7k")])
+    assert "1. C100001 | Res 2.7k" in prompt
+
+
+def test_default_path_searches_the_library_then_ranks_then_verifies():
+    rank = fake_search("C100002 | UNI-ROYAL | axial")
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(part("C100001"), part("C100002")),
+                     rank=rank, verify=fake_verify(C100002=eda()))
+    assert [a.lcsc for a in r.accepted] == ["C100002"]
+    assert "C100001" in rank.prompts[0] and "C100002" in rank.prompts[0]
+    assert any("library search returned 2" in line for line in r.log)
+
+
+def test_default_path_without_candidates_is_unresolved_and_gemini_is_not_asked():
+    rank = fake_search()
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(), rank=rank, verify=fake_verify())
+    assert r.unresolved == ["RES-0.25W 2.7k"] and rank.prompts == []
+
+
+def test_default_path_works_when_gemini_is_over_quota():
+    def boom(c, s):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(part("C100001")), rank=boom,
+                     verify=fake_verify(C100001=eda()))
+    assert [a.lcsc for a in r.accepted] == ["C100001"]
+
+
+def test_default_path_bridge_error_is_not_swallowed():
+    def retrieve(need):
+        raise BridgeError("bridge not found")
+    with pytest.raises(BridgeError):
+        source_parts(one_part_netlist(), retrieve=retrieve, rank=fake_search(), verify=fake_verify())
+
+
+def test_verification_still_rejects_a_bad_search_result():
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(part("C100001")),
+                     rank=fake_search("C100001 | x"), verify=fake_verify(C100001=eda(found=False)))
+    assert r.accepted == [] and "not found in the EasyEDA library" in r.rejected[0].reason
+
+
+def test_no_google_search_tool_is_used_anywhere():
+    text = (ROOT / "agents" / "sourcing_agent.py").read_text(encoding="utf-8")
+    assert "GoogleSearch" not in text and "google_search" not in text

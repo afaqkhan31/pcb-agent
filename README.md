@@ -43,9 +43,10 @@ pytest
 | `docs/` | SRS, architecture, team charter, sprint reports |
 
 ## Sourcing Agent (finds LCSC numbers for parts that have none)
-Gemini (with Google Search) proposes up to 3 LCSC numbers per missing part. Plain code then checks every
-proposal before it can be used: not already another catalog part's number, found in EasyEDA, through-hole,
-and pin names match. Rejected proposals are logged with the reason in `sourcing_log.json` and in
+Real parts come from EasyEDA's own library search (through the bridge): no Google Search, no paid API.
+Gemini (plain generation, free tier) picks up to 3 from that list; if Gemini is down, the first results are
+used. Plain code then checks every proposal before it can be used: not already another catalog part's
+number, found in EasyEDA, through-hole, and pin names match. Rejected proposals are logged with the reason in `sourcing_log.json` and in
 `design_report.md`. Needs the EasyEDA bridge running (and a schematic page open for the pin check).
 ```bash
 python -m pipeline --prompt "..." --source            # sourcing inside the pipeline

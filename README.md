@@ -54,6 +54,10 @@ python -m agents.sourcing_agent output/<name>/netlist.json
 python -m agents.sourcing_agent --part RES-0.25W --value 2.7k    # source one part by hand
 ```
 Add `--no-pin-check` if no schematic page is open (pin names are then NOT verified).
+A part is accepted only if EasyEDA's own text confirms it: for a resistor it must say resistor, the right
+value and the right power (for example 2.7k and 0.25W / 250mW / 1/4W), and not be surface-mount. A part
+with no name or description is rejected, never guessed.
+Debug: `python -m agents.sourcing_agent --inspect "2.7k resistor"` prints the raw EasyEDA records.
 Sourced parts are not added to `data/components.json`: add them there and have them reviewed.
 
 See `docs/team_charter.md` for roles, Git workflow and Definition of Done.

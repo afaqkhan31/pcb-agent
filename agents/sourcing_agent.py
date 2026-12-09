@@ -293,12 +293,44 @@ def check_candidate(need: Need, lcsc: str, info: dict | None,
 
 
 # ------------------------------------------------------------------ search helpers (tested)
+def parse_ohms(value: str) -> float | None:
+    """'2.7k' -> 2700.0, '470' -> 470.0, '1M' -> 1e6, '2k7' -> 2700.0. None if not a plain resistance."""
+    t = _words(value).strip().replace(" ", "")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kmr]?)", t)
+    if m:
+        return float(m.group(1)) * {"": 1, "r": 1, "k": 1e3, "m": 1e6}[m.group(2)]
+    m = re.fullmatch(r"(\d+)([kmr])(\d+)", t)                    # 2k7
+    if m:
+        return float(f"{m.group(1)}.{m.group(3)}") * {"r": 1, "k": 1e3, "m": 1e6}[m.group(2)]
+    return None
+
+
+def uniroyal_mpn(value: str) -> str | None:
+    """MPN of the UNI-ROYAL MFR0W4F axial 1/4 W 1% metal-film resistor for an E24 value, e.g.
+    2.7k -> MFR0W4F2701A50, 240 -> MFR0W4F2400A50, 2.7 -> MFR0W4F2R70A50. None if it cannot be built.
+    Same series as the catalog's other 1/4 W resistors, so one exact MPN search replaces a
+    generic '2.7k resistor' search that EasyEDA answers with SMD chips."""
+    ohms = parse_ohms(value)
+    if not ohms or not 1 <= ohms <= 1e7:
+        return None
+    if ohms < 100:
+        s = f"{ohms:.1f}"                       # 2.7 -> 2.7, 47 -> 47.0
+        whole, frac = s.split(".")
+        code = f"{whole}R{frac}" + ("0" if len(whole) == 1 else "")
+    else:
+        digits = f"{ohms:.0f}"
+        code = f"{digits[:3]}{len(digits) - 3}"
+    return f"MFR0W4F{code}A50"
+
+
 def search_queries(need: Need) -> list[str]:
     """Keyword searches for EasyEDA's library, most specific first (plain code, no LLM)."""
     p = need.part
     queries: list[str] = []
     if not need.key.upper().startswith("RES-"):
         queries.append(need.key)                                  # a real MPN such as LM317T
+    elif resistor_power(need.key) == 0.25 and (mpn := uniroyal_mpn(need.value.split()[0])):
+        queries.append(mpn)                                       # exact MPN: no SMD noise
     queries.append(f"{need.value} {p.description}")
     queries.append(f"{need.value} {p.package or ''} through hole")
     if need.key.upper().startswith("RES-"):

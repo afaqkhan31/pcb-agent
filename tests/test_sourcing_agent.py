@@ -316,7 +316,25 @@ def test_pipeline_without_source_flag_never_calls_the_agent(monkeypatch):
 def test_search_queries_use_the_value_and_have_no_duplicates():
     need = find_needs(one_part_netlist("RES-0.25W", "2.7k"))[0]
     qs = sa.search_queries(need)
-    assert qs and len(qs) == len(set(qs)) and all("2.7k" in q for q in qs)
+    assert qs and len(qs) == len(set(qs))
+    assert qs[0] == "MFR0W4F2701A50"                     # exact MPN first: no SMD noise
+    assert all("2.7k" in q for q in qs[1:])
+
+
+def test_uniroyal_mpn_matches_the_catalog_series():
+    # real numbers from the catalog report: 240 C58132, 1.8k C58672, 68k C58630, 2.7k C58615
+    assert sa.uniroyal_mpn("240") == "MFR0W4F2400A50"
+    assert sa.uniroyal_mpn("1.8k") == "MFR0W4F1801A50"
+    assert sa.uniroyal_mpn("68k") == "MFR0W4F6802A50"
+    assert sa.uniroyal_mpn("2.7k") == "MFR0W4F2701A50"
+    assert sa.uniroyal_mpn("47") == "MFR0W4F47R0A50"
+    assert sa.uniroyal_mpn("2.7") == "MFR0W4F2R70A50"
+    assert sa.uniroyal_mpn("abc") is None and sa.uniroyal_mpn("0") is None
+
+
+def test_only_quarter_watt_resistors_get_an_mpn_query():
+    need = find_needs(one_part_netlist("RES-1W", "470"))[0]
+    assert not any(q.startswith("MFR0W4F") for q in sa.search_queries(need))
 
 
 def test_search_queries_start_with_the_mpn_for_a_catalog_ic():

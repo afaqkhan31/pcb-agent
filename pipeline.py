@@ -95,10 +95,10 @@ class AgentLog:
 
 
 # ------------------------------------------------------------------ EasyEDA
-def _easyeda_stage(log: AgentLog, netlist, name: str) -> bool:
+def _easyeda_stage(log: AgentLog, netlist, name: str, netlist_path: Path | None = None) -> bool:
     from easyeda.builder import run_stages
     with log.stage(f"easyeda_{name}") as st:
-        ok = run_stages(netlist, [name])
+        ok = run_stages(netlist, [name], netlist_path=str(netlist_path) if netlist_path else None)
         if not ok:
             st["status"] = "failed"
             st["detail"] = "stage reported problems (see the terminal output)"
@@ -172,11 +172,11 @@ def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: b
             print("Not sending to EasyEDA: every part needs an LCSC number first.")
             return 1
         for stage in ("parts", "sch", "erc"):
-            if not _easyeda_stage(log, design.netlist, stage):
+            if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
         input("\nSwitch EasyEDA to an EMPTY PCB tab, then press Enter...")
         for stage in ("pcb", "drc"):
-            if not _easyeda_stage(log, design.netlist, stage):
+            if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
         print("\nBoard built in EasyEDA: parts, sch, erc, pcb and drc all finished.")
     return 0

@@ -174,6 +174,11 @@ return assignments;
 """
 
 # ------------------------------------------------------------------ stages
+# Where erc.json / drc.json are saved (the folder of this netlist). run_stages() sets it,
+# so the pipeline and the review agent no longer crash with a NameError at the ERC stage.
+CURRENT_NETLIST_PATH = "output/netlist.json"
+
+
 def stage_parts(b: Bridge, netlist: Netlist) -> bool:
     from easyeda.spike import js_parts
     missing = [p.ref for p in netlist.parts if not p.lcsc]
@@ -284,7 +289,11 @@ def stage_drc(b: Bridge, netlist: Netlist) -> bool:
 STAGES = {"parts": stage_parts, "sch": stage_sch, "erc": stage_erc, "pcb": stage_pcb, "drc": stage_drc}
 
 
-def run_stages(netlist: Netlist, names: list[str], bridge: Bridge | None = None) -> bool:
+def run_stages(netlist: Netlist, names: list[str], bridge: Bridge | None = None,
+               netlist_path: str | None = None) -> bool:
+    global CURRENT_NETLIST_PATH
+    if netlist_path:
+        CURRENT_NETLIST_PATH = str(netlist_path)
     b = bridge or Bridge()
     for name in names:
         print(f"[{name}]")

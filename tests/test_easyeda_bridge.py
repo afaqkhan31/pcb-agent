@@ -135,3 +135,16 @@ def test_missing_routing_counts_rejected():
     assert routing_complete({
         "failedNets": []
     }) is False
+
+def test_run_stages_sets_the_save_folder_for_erc_and_drc(tmp_path, monkeypatch):
+    """The pipeline used to crash at the ERC stage: CURRENT_NETLIST_PATH was never defined."""
+    from easyeda import builder
+    seen = {}
+    monkeypatch.setitem(builder.STAGES, "erc", lambda b, n: seen.setdefault("path", builder.CURRENT_NETLIST_PATH) or True)
+    assert builder.run_stages(object(), ["erc"], bridge=object(), netlist_path=tmp_path / "netlist.json")
+    assert seen["path"] == str(tmp_path / "netlist.json")
+
+
+def test_save_folder_has_a_default():
+    from easyeda import builder
+    assert builder.CURRENT_NETLIST_PATH

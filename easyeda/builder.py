@@ -14,6 +14,7 @@ Owner: Shammas.  EasyEDA review: Hamdan.
 from __future__ import annotations
 
 import json
+import time
 import sys
 from pathlib import Path
 
@@ -177,6 +178,44 @@ return assignments;
 # Where erc.json / drc.json are saved (the folder of this netlist). run_stages() sets it,
 # so the pipeline and the review agent no longer crash with a NameError at the ERC stage.
 CURRENT_NETLIST_PATH = "output/netlist.json"
+
+
+JS_PCB_COUNT = """
+const ids = await eda.pcb_PrimitiveComponent.getAllPrimitiveId();
+return ids.length;
+"""
+
+
+def pcb_component_count(b: Bridge) -> int | None:
+    """Components on the open PCB, or None if EasyEDA cannot say (for example no PCB tab is open)."""
+    try:
+        n = b.run(JS_PCB_COUNT)
+    except BridgeError:
+        return None
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def wait_for_empty_pcb(b: Bridge, timeout: float = 120, poll: float = 3,
+                       sleep=time.sleep, say=print) -> bool:
+    """Wait (no Enter key needed) until EasyEDA shows an EMPTY PCB twice in a row.
+    The user only has to switch to a fresh PCB tab. False if it takes longer than `timeout` seconds."""
+    waited, empty_seen, warned = 0.0, 0, False
+    say("  Waiting for an EMPTY PCB tab in EasyEDA (open a new PCB and switch to it)...")
+    while waited <= timeout:
+        n = pcb_component_count(b)
+        if n == 0:
+            empty_seen += 1
+            if empty_seen >= 2:
+                say("  PCB tab is empty and ready")
+                return True
+        else:
+            empty_seen = 0
+            if n and not warned:
+                say(f"  The open PCB already has {n} component(s). Open a fresh, empty PCB.")
+                warned = True
+        sleep(poll)
+        waited += poll
+    return False
 
 
 def stage_parts(b: Bridge, netlist: Netlist) -> bool:

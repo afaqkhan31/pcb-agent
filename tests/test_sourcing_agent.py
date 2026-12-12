@@ -32,7 +32,7 @@ def fake_search(*answers):
     return search
 
 
-def eda(found=True, footprint="Axial P10.16mm", pins=None, name="Resistor 2.7kΩ", description=""):
+def eda(found=True, footprint="Axial P10.16mm", pins=None, name="Resistor 2.7kΩ 250mW", description=""):
     """What EasyEDA reports for one LCSC number."""
     return {"found": found, "name": name, "footprint": footprint, "description": description,
             "pins": pins if pins is not None else [{"number": "1", "name": "1"}, {"number": "2", "name": "2"}],
@@ -50,7 +50,7 @@ def fake_verify(**by_id):
     return verify
 
 
-def part(lcsc, name="Resistor", footprint="Axial P10.16mm", description=""):
+def part(lcsc, name="Resistor 2.7kΩ 250mW", footprint="Axial P10.16mm", description=""):
     """One real part as the EasyEDA library search reports it."""
     return {"lcsc": lcsc, "name": name, "footprint": footprint, "description": description}
 
@@ -282,9 +282,9 @@ def _run_pipeline(monkeypatch, *flags):
 
 def test_pipeline_source_fills_the_bom_and_writes_the_log(monkeypatch):
     _drop_resistor_numbers(monkeypatch)
-    monkeypatch.setattr(sa, "bridge_retrieve", lambda **kw: fake_retrieve(part("C100001")))
+    monkeypatch.setattr(sa, "bridge_retrieve", lambda **kw: fake_retrieve(part("C100001", name="Resistor 120Ω 250mW")))
     monkeypatch.setattr(sa, "_gemini_rank", fake_search("C100001 | UNI-ROYAL 120R | axial"))
-    monkeypatch.setattr(sa, "bridge_verifier", lambda **kw: fake_verify(C100001=eda(name="Resistor 120Ω")))
+    monkeypatch.setattr(sa, "bridge_verifier", lambda **kw: fake_verify(C100001=eda(name="Resistor 120Ω 250mW")))
     assert _run_pipeline(monkeypatch, "--source", "--no-pin-check") == 0
 
     out = ROOT / "output" / "led_panel"
@@ -316,7 +316,25 @@ def test_pipeline_without_source_flag_never_calls_the_agent(monkeypatch):
 def test_search_queries_use_the_value_and_have_no_duplicates():
     need = find_needs(one_part_netlist("RES-0.25W", "2.7k"))[0]
     qs = sa.search_queries(need)
-    assert qs and len(qs) == len(set(qs)) and all("2.7k" in q for q in qs)
+    assert qs and len(qs) == len(set(qs))
+    assert qs[0] == "MFR0W4F2701A50"                     # exact MPN first: no SMD noise
+    assert all("2.7k" in q for q in qs[1:])
+
+
+def test_uniroyal_mpn_matches_the_catalog_series():
+    # real numbers from the catalog report: 240 C58132, 1.8k C58672, 68k C58630, 2.7k C58615
+    assert sa.uniroyal_mpn("240") == "MFR0W4F2400A50"
+    assert sa.uniroyal_mpn("1.8k") == "MFR0W4F1801A50"
+    assert sa.uniroyal_mpn("68k") == "MFR0W4F6802A50"
+    assert sa.uniroyal_mpn("2.7k") == "MFR0W4F2701A50"
+    assert sa.uniroyal_mpn("47") == "MFR0W4F47R0A50"
+    assert sa.uniroyal_mpn("2.7") == "MFR0W4F2R70A50"
+    assert sa.uniroyal_mpn("abc") is None and sa.uniroyal_mpn("0") is None
+
+
+def test_only_quarter_watt_resistors_get_an_mpn_query():
+    need = find_needs(one_part_netlist("RES-1W", "470"))[0]
+    assert not any(q.startswith("MFR0W4F") for q in sa.search_queries(need))
 
 
 def test_search_queries_start_with_the_mpn_for_a_catalog_ic():
@@ -423,3 +441,80 @@ def test_verification_still_rejects_a_bad_search_result():
 def test_no_google_search_tool_is_used_anywhere():
     text = (ROOT / "agents" / "sourcing_agent.py").read_text(encoding="utf-8")
     assert "GoogleSearch" not in text and "google_search" not in text
+
+
+# ------------------------------------------------------------------ the live failure (SCRUM-26 test by Shammas)
+def _need(value="2.7k"):
+    return find_needs(one_part_netlist("RES-0.25W", value))[0]
+
+
+def test_tantalum_case_footprints_are_surface_mount():
+    assert sa.looks_surface_mount("CASE-B_3528") and sa.looks_surface_mount("CASE-A_3216")
+    assert not sa.looks_surface_mount("Axial P10.16mm") and not sa.looks_surface_mount("RES-TH_BD2.4-P10.30")
+
+
+def test_part_with_no_name_or_description_is_rejected_not_accepted():
+    problems, _ = check_candidate(_need(), "C16133", eda(name=None, footprint="Axial P10.16mm"))
+    assert any("identity cannot be verified" in p for p in problems)
+
+
+def test_case_b_3528_part_is_rejected_as_surface_mount():
+    problems, _ = check_candidate(_need(), "C16133", eda(name=None, footprint="CASE-B_3528"))
+    assert any("surface-mount" in p for p in problems)
+
+
+def test_a_capacitor_is_not_accepted_as_a_resistor():
+    info = eda(name="Tantalum capacitor 2.7uF 16V", footprint="Axial P10.16mm")
+    problems, _ = check_candidate(_need(), "C16133", info)
+    assert any("not say this is a resistor" in p for p in problems)
+
+
+def test_wrong_value_is_rejected_for_a_resistor():
+    for name in ("Resistor 12.7kΩ 250mW", "Resistor 27kΩ 250mW", "Resistor 2.7MΩ 250mW"):
+        problems, _ = check_candidate(_need(), "C1", eda(name=name))
+        assert any("does not show the value" in p for p in problems), name
+
+
+def test_wrong_power_is_rejected_for_a_resistor():
+    for name in ("Resistor 2.7kΩ 1W", "Resistor 2.7kΩ 125mW", "Resistor 2.7kΩ 2.5W"):
+        problems, _ = check_candidate(_need(), "C1", eda(name=name))
+        assert any("power rating" in p for p in problems), name
+
+
+def test_right_value_and_power_written_in_other_ways_are_accepted():
+    for text in ("250mW Axial 2.7kΩ ±5% Through Hole Resistors", "Carbon film resistor 2k7 1/4W",
+                 "Resistor 2.7 kOhm 0.25W", "2.7KΩ 1/4W ±5% resistor"):
+        problems, _ = check_candidate(_need(), "C1", eda(name=text))
+        assert problems == [], text
+
+
+def test_search_text_fills_the_gap_when_the_direct_lookup_has_no_name():
+    cands = [part("C100001", name="Resistor 2.7kΩ 250mW")]
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(*cands), rank=fake_search("C100001 | x"),
+                     verify=fake_verify(C100001=eda(name=None, description=None)))
+    assert [a.lcsc for a in r.accepted] == ["C100001"] and r.accepted[0].name == "Resistor 2.7kΩ 250mW"
+
+
+def test_search_results_that_are_not_the_right_resistor_never_reach_gemini():
+    junk = [part("C16133", name="Tantalum capacitor 2.7uF", footprint=None),
+            part("C11264", name=None, footprint="Axial P10.16mm"),
+            part("C11271", name="Resistor 10kΩ 250mW")]
+    rank = fake_search()
+    verify = fake_verify()
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(*junk), rank=rank, verify=verify)
+    assert r.unresolved == ["RES-0.25W 2.7k"] and rank.prompts == [] and verify.calls == []
+    assert any("0 look like the right part" in line for line in r.log)
+
+
+def test_fallback_only_ever_uses_candidates_that_passed_the_filter():
+    def boom(c, s):
+        raise RuntimeError("429")
+    cands = [part("C16133", name="Tantalum capacitor 2.7uF"), part("C100001"), part("C100002")]
+    verify = fake_verify(C100001=eda(), C100002=eda())
+    r = source_parts(one_part_netlist(), retrieve=fake_retrieve(*cands), rank=boom, verify=verify)
+    assert verify.calls == [["C100001", "C100002"]] and [a.lcsc for a in r.accepted] == ["C100001"]
+
+
+def test_js_inspect_asks_for_search_and_direct_lookup_without_comments():
+    js = sa.js_inspect("2.7k resistor")
+    assert "lib_Device.search(" in js and "getByLcscIds" in js and "//" not in js

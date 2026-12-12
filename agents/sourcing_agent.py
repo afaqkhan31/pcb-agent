@@ -11,7 +11,9 @@ When a netlist has a part without an LCSC number (for example a resistor value t
        - the number is not already the catalog's number for a different part,
        - the number is not already chosen for another part in this run,
        - EasyEDA has it (exists), the footprint is through-hole, and the symbol's pin names
-         match the pins of our part;
+         match the pins of our part,
+       - its identity is confirmed from EasyEDA's own text: for a resistor the description must
+         say a resistor of the right value and power. No text at all = rejected (never guessed);
   4. keeps the first proposal that passes and logs every rejected proposal with its reason.
 
 Gemini only RANKS real search results. Code decides. The LLM never writes EasyEDA code: the JavaScript below is
@@ -184,6 +186,76 @@ def value_notes(value: str, name: str | None, description: str | None) -> list[s
     return []
 
 
+SMD_EXTRA = re.compile(r"CASE-|(?<![0-9])(3528|3216|7343|6032|2012|1608|1005|0201|2010)(?![0-9])")
+
+
+def looks_surface_mount(footprint: str | None) -> bool:
+    """looks_smd plus tantalum/chip case names such as CASE-B_3528, which looks_smd does not know."""
+    return looks_smd(footprint) or bool(SMD_EXTRA.search((footprint or "").upper()))
+
+
+def candidate_text(item: dict | None) -> str:
+    """All descriptive text EasyEDA gave about one part (name, description, raw record).
+    The footprint name is NOT included: it says how the part is packaged, not what it is."""
+    item = item or {}
+    return " ".join(str(item.get(k) or "") for k in ("name", "description", "text")).strip()
+
+
+def _words(text: str) -> str:
+    """Lower-case text with Ω/ohm removed and '2.7 k' closed up to '2.7k', but words kept apart,
+    so that '2.7k 250mW' is not read as one number."""
+    t = (text or "").lower().replace("µ", "u").replace("μ", "u")
+    t = re.sub(r"ω|ohms?", " ", t)
+    return re.sub(r"(?<=[0-9.])\s+(?=[kmgrwu])", "", t)
+
+
+def _has_token(text: str, token: str, before: str = "0-9.") -> bool:
+    return re.search(rf"(?<![{before}])" + re.escape(token) + r"(?![0-9])", text) is not None
+
+
+def power_aliases(watts: float) -> set[str]:
+    out = {f"{watts:g}w", f"{round(watts * 1000):g}mw"}
+    for num, den in ((1, 16), (1, 10), (1, 8), (1, 4), (1, 2)):
+        if abs(watts - num / den) < 1e-9:
+            out.add(f"{num}/{den}w")
+    return out
+
+
+def resistor_power(key: str) -> float | None:
+    cat = find_part(key) or {}
+    if cat.get("power_w"):
+        return float(cat["power_w"])
+    m = re.search(r"(\d+(?:\.\d+)?)W$", key.upper())
+    return float(m.group(1)) if m else None
+
+
+def identity_problems(need: Need, lcsc: str, text: str) -> list[str]:
+    """Is this really the part we need? Judged only from EasyEDA's own text.
+    Resistors (RES-*): must say resistor, the right value, the right power, and not surface-mount."""
+    if not text.strip():
+        return [f"{lcsc}: EasyEDA gave no name or description, so its identity cannot be verified"]
+    if not need.key.upper().startswith("RES-"):
+        return []
+    low = text.lower()
+    norm = _words(text)
+    problems: list[str] = []
+    if not any(w in low for w in ("resistor", "ω", "ohm")):
+        problems.append(f"{lcsc}: EasyEDA text does not say this is a resistor")
+    first = need.value.split()[0].lower()
+    forms = {_words(first).strip()}
+    m = re.fullmatch(r"(\d+)\.(\d+)([kmr])", first)
+    if m:
+        forms.add(f"{m.group(1)}{m.group(3)}{m.group(2)}")             # 2.7k -> 2k7
+    if not any(_has_token(norm, f) for f in forms):
+        problems.append(f"{lcsc}: EasyEDA text does not show the value {first}")
+    watts = resistor_power(need.key)
+    if watts and not any(_has_token(norm, a, "0-9./") for a in power_aliases(watts)):
+        problems.append(f"{lcsc}: EasyEDA text does not show the power rating {watts:g}W")
+    if re.search(r"smd|surface\s*mount", low):
+        problems.append(f"{lcsc}: EasyEDA text says surface-mount")
+    return problems
+
+
 def check_candidate(need: Need, lcsc: str, info: dict | None,
                     check_pins: bool = True) -> tuple[list[str], list[str]]:
     """Judge one proposal against what EasyEDA reported. Returns (problems, notes).
@@ -194,7 +266,7 @@ def check_candidate(need: Need, lcsc: str, info: dict | None,
         return [f"{lcsc} was not found in the EasyEDA library"], notes
 
     footprint = info.get("footprint")
-    if looks_smd(footprint):
+    if looks_surface_mount(footprint):
         return [f"{lcsc} looks surface-mount ({footprint}); this tool is through-hole only"], notes
 
     if check_pins:
@@ -209,18 +281,56 @@ def check_candidate(need: Need, lcsc: str, info: dict | None,
     else:
         notes.append("pin names were NOT checked")
 
-    value = need.value.split()[0] if need.key.upper().startswith("RES-") else need.value   # "120 0.25W" -> "120"
-    notes += value_notes(value, info.get("name"), info.get("description"))
+    text = info.get("text") or candidate_text(info)
+    problems += identity_problems(need, lcsc, text)
+    low = text.lower()
+    if need.key.upper().startswith("RES-") and (not footprint) and not any(
+            w in low for w in ("through hole", "through-hole", "axial", "plugin")):
+        problems.append(f"{lcsc}: could not confirm that it is through-hole (no footprint name)")
+    if not need.key.upper().startswith("RES-"):
+        notes += value_notes(need.value, info.get("name"), info.get("description"))
     return problems, notes
 
 
 # ------------------------------------------------------------------ search helpers (tested)
+def parse_ohms(value: str) -> float | None:
+    """'2.7k' -> 2700.0, '470' -> 470.0, '1M' -> 1e6, '2k7' -> 2700.0. None if not a plain resistance."""
+    t = _words(value).strip().replace(" ", "")
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([kmr]?)", t)
+    if m:
+        return float(m.group(1)) * {"": 1, "r": 1, "k": 1e3, "m": 1e6}[m.group(2)]
+    m = re.fullmatch(r"(\d+)([kmr])(\d+)", t)                    # 2k7
+    if m:
+        return float(f"{m.group(1)}.{m.group(3)}") * {"r": 1, "k": 1e3, "m": 1e6}[m.group(2)]
+    return None
+
+
+def uniroyal_mpn(value: str) -> str | None:
+    """MPN of the UNI-ROYAL MFR0W4F axial 1/4 W 1% metal-film resistor for an E24 value, e.g.
+    2.7k -> MFR0W4F2701A50, 240 -> MFR0W4F2400A50, 2.7 -> MFR0W4F2R70A50. None if it cannot be built.
+    Same series as the catalog's other 1/4 W resistors, so one exact MPN search replaces a
+    generic '2.7k resistor' search that EasyEDA answers with SMD chips."""
+    ohms = parse_ohms(value)
+    if not ohms or not 1 <= ohms <= 1e7:
+        return None
+    if ohms < 100:
+        s = f"{ohms:.1f}"                       # 2.7 -> 2.7, 47 -> 47.0
+        whole, frac = s.split(".")
+        code = f"{whole}R{frac}" + ("0" if len(whole) == 1 else "")
+    else:
+        digits = f"{ohms:.0f}"
+        code = f"{digits[:3]}{len(digits) - 3}"
+    return f"MFR0W4F{code}A50"
+
+
 def search_queries(need: Need) -> list[str]:
     """Keyword searches for EasyEDA's library, most specific first (plain code, no LLM)."""
     p = need.part
     queries: list[str] = []
     if not need.key.upper().startswith("RES-"):
         queries.append(need.key)                                  # a real MPN such as LM317T
+    elif resistor_power(need.key) == 0.25 and (mpn := uniroyal_mpn(need.value.split()[0])):
+        queries.append(mpn)                                       # exact MPN: no SMD noise
     queries.append(f"{need.value} {p.description}")
     queries.append(f"{need.value} {p.package or ''} through hole")
     if need.key.upper().startswith("RES-"):
@@ -289,8 +399,24 @@ def _gemini_rank(contents: str, system: str, tries: int = 3) -> str:
 def js_library_search(query: str, limit: int = 20) -> str:
     """Keyword search in EasyEDA's system library. Fixed template, no // comments."""
     return f"""
+const safe = (x) => {{ try {{ return JSON.stringify(x).slice(0, 3000); }} catch (e) {{ return ''; }} }};
 const items = await eda.lib_Device.search({js_value(query)}, undefined, undefined, undefined, {int(limit)}, 1);
-return (items || []).map(d => ({{ lcsc: d.supplierId, name: d.name, footprint: d.footprintName || (d.footprint && d.footprint.name), description: d.description }}));
+return (items || []).map(d => ({{ lcsc: d.supplierId, name: d.name, footprint: d.footprintName || (d.footprint && d.footprint.name), description: d.description, raw: safe(d) }}));
+"""
+
+
+def js_inspect(query: str) -> str:
+    """Debug helper: the raw EasyEDA records for a search, to see which fields exist."""
+    return f"""
+const safe = (x) => {{ try {{ return JSON.parse(JSON.stringify(x)); }} catch (e) {{ return String(x); }} }};
+const items = await eda.lib_Device.search({js_value(query)}, undefined, undefined, undefined, 3, 1);
+const first = (items || [])[0];
+let direct = null;
+if (first && first.supplierId) {{
+  const r = await eda.lib_Device.getByLcscIds(first.supplierId);
+  direct = Array.isArray(r) ? r[0] : r;
+}}
+return {{ search: (items || []).slice(0, 2).map(safe), direct: safe(direct) }};
 """
 
 
@@ -307,11 +433,11 @@ def bridge_retrieve(bridge: Bridge | None = None, limit: int = 20) -> RetrieveFn
             for item in held[0].run(js_library_search(query, limit)) or []:
                 lcsc = str(item.get("lcsc") or "").strip().upper()
                 if (not LCSC_FULL.fullmatch(lcsc) or is_pseudo_number(lcsc) or lcsc in seen
-                        or looks_smd(item.get("footprint"))):
+                        or looks_surface_mount(item.get("footprint"))):
                     continue
                 seen.add(lcsc)
-                found.append({"lcsc": lcsc, "name": item.get("name"),
-                              "footprint": item.get("footprint"), "description": item.get("description")})
+                found.append({"lcsc": lcsc, "name": item.get("name"), "footprint": item.get("footprint"),
+                              "description": item.get("description"), "text": item.get("raw")})
         return found[:MAX_RETRIEVED]
     return retrieve
 
@@ -372,14 +498,18 @@ def source_parts(netlist: Netlist, search: SearchFn | None = None, verify: Verif
         retrieve = retrieve or bridge_retrieve()
 
         def search_for(need: Need) -> str:
-            candidates = retrieve(need)
-            result.log.append(f"sourcing: {need.label}: EasyEDA library search returned "
-                              f"{len(candidates)} through-hole candidate(s)")
+            found = retrieve(need)
+            candidates = [c for c in found if not identity_problems(need, c["lcsc"], candidate_text(c))]
+            result.log.append(f"sourcing: {need.label}: EasyEDA library search returned {len(found)} "
+                              f"candidate(s), {len(candidates)} look like the right part")
+            for c in candidates:
+                retrieved[c["lcsc"]] = c
             return rank_candidates(need, candidates, rank) if candidates else "NONE"
     else:
         def search_for(need: Need) -> str:
             return search(build_prompt(need), RANK_SYSTEM)
     chosen: dict[str, str] = {}                     # LCSC number -> part label, this run
+    retrieved: dict[str, dict] = {}                 # LCSC number -> what the library search told us
 
     def reject(need: Need, lcsc: str, reason: str) -> None:
         result.rejected.append(Rejection(need.label, lcsc, reason))
@@ -412,6 +542,12 @@ def source_parts(netlist: Netlist, search: SearchFn | None = None, verify: Verif
                 usable.append(lcsc)
 
         infos = verify(usable) if usable else {}
+        for lcsc in usable:                         # fill gaps in EasyEDA's answer with the search record
+            info, found = infos.get(lcsc), retrieved.get(lcsc)
+            if info is not None and found:
+                for k in ("name", "description", "footprint"):
+                    info[k] = info.get(k) or found.get(k)
+                info["text"] = (candidate_text(info) + " " + candidate_text(found)).strip()
         winner = None
         for lcsc in usable:
             problems, notes = check_candidate(need, lcsc, infos.get(lcsc), check_pins)
@@ -482,9 +618,19 @@ def main() -> int:
     ap.add_argument("netlist", nargs="?", help="path to a netlist.json from output/<name>/")
     ap.add_argument("--part", help="catalog key to source by hand, e.g. RES-0.25W")
     ap.add_argument("--value", help="value for --part, e.g. 2.7k")
+    ap.add_argument("--inspect", metavar="QUERY",
+                    help="debug: print the raw EasyEDA records for a search, e.g. --inspect \"2.7k resistor\"")
     ap.add_argument("--no-pin-check", action="store_true",
                     help="skip the pin-name check (EasyEDA needs no schematic page open)")
     args = ap.parse_args()
+
+    if args.inspect:
+        try:
+            print(json.dumps(Bridge().run(js_inspect(args.inspect)), indent=2, ensure_ascii=False)[:8000])
+        except BridgeError as e:
+            print(f"EasyEDA bridge problem: {e}")
+            return 3
+        return 0
 
     if args.part:
         if not args.value:

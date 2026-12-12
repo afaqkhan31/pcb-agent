@@ -49,7 +49,7 @@ def test_bridge_error_is_a_clear_message(monkeypatch, capsys):
     monkeypatch.setattr("agents.spec_agent.analyze_prompt", lambda text: example_spec("ac_9v"))
     monkeypatch.setattr(pipeline, "missing_lcsc", lambda bom: [])      # pretend every part has an LCSC number
 
-    def fake_run_stages(netlist, names, bridge=None):
+    def fake_run_stages(netlist, names, bridge=None, netlist_path=None):
         raise BridgeError("connection refused")
 
     monkeypatch.setattr("easyeda.builder.run_stages", fake_run_stages)

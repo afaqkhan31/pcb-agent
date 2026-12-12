@@ -106,10 +106,26 @@ def _easyeda_stage(log: AgentLog, netlist, name: str, netlist_path: Path | None 
         return ok
 
 
+def _review_stage(log: AgentLog, netlist, out: Path) -> bool:
+    """Review Agent after routing: check ERC+DRC, explain, apply allowed fixes, save review.json."""
+    from agents.review_agent import BuilderRunner, review_board, save_report
+    from easyeda import builder
+    builder.CURRENT_NETLIST_PATH = str(out / "netlist.json")
+    with log.stage("review") as st:
+        report = review_board(BuilderRunner(netlist))
+        out.mkdir(parents=True, exist_ok=True)
+        save_report(report, out)
+        print(report.text())
+        st["detail"] = f"{'clean' if report.clean else 'NOT clean'} after {len(report.rounds)} round(s)"
+        if not report.clean:
+            st["status"] = "failed"
+        return report.clean
+
+
 # ------------------------------------------------------------------ run
 def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: bool,
         easyeda: bool, log: AgentLog, source_lcsc: bool = False, check_pins: bool = True,
-        verify_bom: bool = False, assume_yes: bool = False) -> int:
+        verify_bom: bool = False, assume_yes: bool = False, review: bool = False) -> int:
     log.name = name
     out = Path("output") / name
 
@@ -203,6 +219,13 @@ def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: b
                     return 1
         else:
             input("\nSwitch EasyEDA to an EMPTY PCB tab, then press Enter...")
+        if review:                                      # Review Agent: explains ERC/DRC, allowed fixes only
+            if not _easyeda_stage(log, design.netlist, "pcb", out / "netlist.json"):
+                return 1
+            if not _review_stage(log, design.netlist, out):
+                return 1
+            print("\nBoard built in EasyEDA and reviewed: parts, sch, erc, pcb, drc all clean.")
+            return 0
         for stage in ("pcb", "drc"):
             if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
@@ -241,7 +264,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             plan = DesignPlan.model_validate(data["plan"])
             st["detail"] = f"loaded from examples/{args.example}.json"
         return run(args.example, data["request"], spec, plan, False, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify, args.yes)
+                   args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
     if args.prompt:
         from agents.spec_agent import analyze_prompt
@@ -258,7 +281,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             print("Add the answers to your prompt and run again.")
             return _needs_detail(spec, log)
         return run(_slug(spec.summary), args.prompt, spec, None, not args.no_llm, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify, args.yes)
+                   args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
     from agents.spec_agent import interview
     with log.stage("spec") as st:
@@ -268,7 +291,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
         print("\nStill missing:", ", ".join(spec.missing_fields), "- can't design yet.")
         return _needs_detail(spec, log)
     return run(_slug(spec.summary), conversation, spec, None, not args.no_llm, args.easyeda, log,
-               args.source, not args.no_pin_check, args.verify, args.yes)
+               args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
 
 def main() -> int:
@@ -282,6 +305,8 @@ def main() -> int:
                     help="Sourcing Agent: find and verify LCSC numbers for parts that have none")
     ap.add_argument("--verify", action="store_true",
                     help="check EVERY LCSC number against EasyEDA first (exists, through-hole, right value)")
+    ap.add_argument("--review", action="store_true",
+                    help="with --easyeda: Review Agent explains ERC/DRC and applies the allowed fixes (max 3 rounds)")
     ap.add_argument("--yes", action="store_true",
                     help="with --easyeda: do not wait for the Enter key; just wait for an empty PCB tab")
     ap.add_argument("--no-pin-check", action="store_true",

@@ -271,6 +271,25 @@ class BuilderRunner:
             return True
 
 
+def report_to_dict(report: ReviewReport) -> dict:
+    return {
+        "clean": report.clean,
+        "rounds": [{"number": r.number, "applied": r.applied,
+                    "issues": [{"id": f.issue.id, "source": f.issue.source, "rule": f.issue.rule,
+                                "net": f.issue.net, "explanation": f.explanation, "action": f.action.value}
+                               for f in r.findings]} for r in report.rounds],
+        "remaining": [{"rule": f.issue.rule, "net": f.issue.net, "explanation": f.explanation}
+                      for f in report.remaining],
+        "log": report.log}
+
+
+def save_report(report: ReviewReport, folder: Path) -> Path:
+    """Write review.json next to the netlist (used by the CLI and by the pipeline)."""
+    out = Path(folder) / "review.json"
+    out.write_text(json.dumps(report_to_dict(report), indent=2), encoding="utf-8")
+    return out
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("Usage: python -m agents.review_agent path/to/netlist.json")
@@ -286,17 +305,7 @@ def main() -> int:
         print(f"  ERROR: {e}")
         return 3
     print(report.text())
-    out = Path(sys.argv[1]).parent / "review.json"
-    out.write_text(json.dumps({
-        "clean": report.clean,
-        "rounds": [{"number": r.number, "applied": r.applied,
-                    "issues": [{"id": f.issue.id, "source": f.issue.source, "rule": f.issue.rule,
-                                "net": f.issue.net, "explanation": f.explanation, "action": f.action.value}
-                               for f in r.findings]} for r in report.rounds],
-        "remaining": [{"rule": f.issue.rule, "net": f.issue.net, "explanation": f.explanation}
-                      for f in report.remaining],
-        "log": report.log}, indent=2), encoding="utf-8")
-    print("  saved", out)
+    print("  saved", save_report(report, Path(sys.argv[1]).parent))
     return 0 if report.clean else 2
 
 

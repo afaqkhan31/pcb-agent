@@ -41,3 +41,24 @@ def test_verify_stops_the_run_when_a_part_number_is_wrong(monkeypatch, tmp_path,
     monkeypatch.setattr(pipeline, "EXAMPLES", Path(__file__).resolve().parents[1] / "examples")
     assert pipeline.main() == 1
     assert "Stopping" in capsys.readouterr().out
+
+
+def test_review_stage_saves_review_json_and_reports_clean(monkeypatch, tmp_path):
+    import pipeline
+    from agents import review_agent as ra
+    monkeypatch.setattr(ra, "BuilderRunner", lambda netlist: object())
+    monkeypatch.setattr(ra, "review_board", lambda runner: ra.ReviewReport(clean=True))
+    log = pipeline.AgentLog("x", "x")
+    assert pipeline._review_stage(log, object(), tmp_path) is True
+    assert (tmp_path / "review.json").exists()
+    assert log.stages[-1]["status"] == "ok"
+
+
+def test_review_stage_fails_when_the_board_is_not_clean(monkeypatch, tmp_path):
+    import pipeline
+    from agents import review_agent as ra
+    monkeypatch.setattr(ra, "BuilderRunner", lambda netlist: object())
+    monkeypatch.setattr(ra, "review_board", lambda runner: ra.ReviewReport(clean=False, log=["Stopped after 3 rounds."]))
+    log = pipeline.AgentLog("x", "x")
+    assert pipeline._review_stage(log, object(), tmp_path) is False
+    assert log.stages[-1]["status"] == "failed"

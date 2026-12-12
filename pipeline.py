@@ -109,7 +109,7 @@ def _easyeda_stage(log: AgentLog, netlist, name: str, netlist_path: Path | None 
 # ------------------------------------------------------------------ run
 def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: bool,
         easyeda: bool, log: AgentLog, source_lcsc: bool = False, check_pins: bool = True,
-        verify_bom: bool = False) -> int:
+        verify_bom: bool = False, assume_yes: bool = False) -> int:
     log.name = name
     out = Path("output") / name
 
@@ -192,7 +192,17 @@ def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: b
         for stage in ("parts", "sch", "erc"):
             if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
-        input("\nSwitch EasyEDA to an EMPTY PCB tab, then press Enter...")
+        if assume_yes:                                  # no Enter key: wait until the PCB tab is empty
+            from easyeda.builder import wait_for_empty_pcb
+            from easyeda.bridge import Bridge
+            with log.stage("wait_empty_pcb") as st:
+                if not wait_for_empty_pcb(Bridge()):
+                    st["status"] = "failed"
+                    st["detail"] = "no empty PCB tab appeared within 2 minutes"
+                    print("No empty PCB tab appeared. Open a new PCB in EasyEDA and run again.")
+                    return 1
+        else:
+            input("\nSwitch EasyEDA to an EMPTY PCB tab, then press Enter...")
         for stage in ("pcb", "drc"):
             if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
@@ -231,7 +241,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             plan = DesignPlan.model_validate(data["plan"])
             st["detail"] = f"loaded from examples/{args.example}.json"
         return run(args.example, data["request"], spec, plan, False, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify)
+                   args.source, not args.no_pin_check, args.verify, args.yes)
 
     if args.prompt:
         from agents.spec_agent import analyze_prompt
@@ -248,7 +258,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             print("Add the answers to your prompt and run again.")
             return _needs_detail(spec, log)
         return run(_slug(spec.summary), args.prompt, spec, None, not args.no_llm, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify)
+                   args.source, not args.no_pin_check, args.verify, args.yes)
 
     from agents.spec_agent import interview
     with log.stage("spec") as st:
@@ -258,7 +268,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
         print("\nStill missing:", ", ".join(spec.missing_fields), "- can't design yet.")
         return _needs_detail(spec, log)
     return run(_slug(spec.summary), conversation, spec, None, not args.no_llm, args.easyeda, log,
-               args.source, not args.no_pin_check, args.verify)
+               args.source, not args.no_pin_check, args.verify, args.yes)
 
 
 def main() -> int:
@@ -272,6 +282,8 @@ def main() -> int:
                     help="Sourcing Agent: find and verify LCSC numbers for parts that have none")
     ap.add_argument("--verify", action="store_true",
                     help="check EVERY LCSC number against EasyEDA first (exists, through-hole, right value)")
+    ap.add_argument("--yes", action="store_true",
+                    help="with --easyeda: do not wait for the Enter key; just wait for an empty PCB tab")
     ap.add_argument("--no-pin-check", action="store_true",
                     help="with --source: skip the pin-name check (pin names are then NOT verified)")
     args = ap.parse_args()

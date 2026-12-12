@@ -148,3 +148,33 @@ def test_run_stages_sets_the_save_folder_for_erc_and_drc(tmp_path, monkeypatch):
 def test_save_folder_has_a_default():
     from easyeda import builder
     assert builder.CURRENT_NETLIST_PATH
+
+
+class _CountBridge:
+    """Fake bridge: answers the component-count call from a list (an Exception = no PCB tab)."""
+    def __init__(self, answers):
+        self.answers = list(answers)
+
+    def run(self, code, timeout=35):
+        a = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def test_wait_for_empty_pcb_needs_two_empty_answers_in_a_row():
+    from easyeda import builder
+    b = _CountBridge([BridgeError("no pcb"), 4, 0, 0])
+    said = []
+    assert builder.wait_for_empty_pcb(b, timeout=30, poll=1, sleep=lambda s: None, say=said.append)
+    assert any("already has 4" in m for m in said)
+
+
+def test_wait_for_empty_pcb_gives_up_after_the_timeout():
+    from easyeda import builder
+    assert not builder.wait_for_empty_pcb(_CountBridge([7]), timeout=5, poll=1, sleep=lambda s: None, say=lambda m: None)
+
+
+def test_pcb_component_count_is_none_without_a_pcb_tab():
+    from easyeda import builder
+    assert builder.pcb_component_count(_CountBridge([BridgeError("x")])) is None

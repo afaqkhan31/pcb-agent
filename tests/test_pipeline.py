@@ -62,3 +62,33 @@ def test_review_stage_fails_when_the_board_is_not_clean(monkeypatch, tmp_path):
     log = pipeline.AgentLog("x", "x")
     assert pipeline._review_stage(log, object(), tmp_path) is False
     assert log.stages[-1]["status"] == "failed"
+
+
+def test_summary_lists_every_stage_and_the_result():
+    import pipeline
+    log = pipeline.AgentLog("x", "x")
+    with log.stage("design") as st:
+        st["detail"] = "example"
+    try:
+        with log.stage("verify_bom"):
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    log.exit_code = 1
+    text = log.summary()
+    assert "OK" in text and "FAIL" in text and "design" in text and "verify_bom" in text and "STOPPED" in text
+
+
+def test_all_turns_on_every_step(monkeypatch, tmp_path, capsys):
+    import pipeline
+    from pathlib import Path
+    seen = {}
+    def fake_dispatch(args, log):
+        seen.update(vars(args))
+        return 0
+    monkeypatch.setattr(pipeline, "_dispatch", fake_dispatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["pipeline", "--example", "dual_rail", "--all"])
+    assert pipeline.main() == 0
+    assert all(seen[k] for k in ("source", "verify", "easyeda", "yes", "review"))
+    assert "Run summary" in capsys.readouterr().out

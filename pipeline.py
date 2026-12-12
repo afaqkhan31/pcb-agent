@@ -6,6 +6,8 @@
   python -m pipeline --example dual_rail      offline demo from examples/ (no API key needed)
   python -m pipeline --example dual_rail --easyeda   ...and build it in EasyEDA Pro
   python -m pipeline --list                   list the offline examples
+  python -m pipeline --example dual_rail --all      EVERYTHING: design, verify, source, build, route, review
+  python -m pipeline --prompt "..." --all           same, from one plain-English line
   python -m pipeline --example dual_rail --verify   check every LCSC number against EasyEDA (bridge needed)
   python -m pipeline --prompt "..." --source  Sourcing Agent finds + verifies LCSC numbers for parts
                                               that have none (needs Gemini AND the EasyEDA bridge)
@@ -75,6 +77,15 @@ class AgentLog:
                 entry["status"] = "ok"
         finally:
             entry["seconds"] = round(time.monotonic() - t0, 2)
+
+    def summary(self) -> str:
+        """One line per stage, printed at the end of every run (what worked, what stopped)."""
+        icons = {"ok": "OK  ", "failed": "FAIL", "partial": "WARN", "needs_input": "ASK "}
+        lines = ["", "Run summary:"]
+        for st in self.stages:
+            lines.append(f"  {icons.get(st['status'], '??  ')} {st['stage']:<16} {st['seconds'] or 0:>6.1f}s  {st['detail']}")
+        lines.append(f"  Result: {'ALL STAGES OK' if self.exit_code == 0 else 'STOPPED, see the FAIL line above'}")
+        return "\n".join(lines)
 
     def save(self) -> Path | None:
         path = Path("output") / self.name / "agent_log.json"
@@ -305,6 +316,8 @@ def main() -> int:
                     help="Sourcing Agent: find and verify LCSC numbers for parts that have none")
     ap.add_argument("--verify", action="store_true",
                     help="check EVERY LCSC number against EasyEDA first (exists, through-hole, right value)")
+    ap.add_argument("--all", action="store_true",
+                    help="the whole pipeline in one go: --source --verify --easyeda --yes --review")
     ap.add_argument("--review", action="store_true",
                     help="with --easyeda: Review Agent explains ERC/DRC and applies the allowed fixes (max 3 rounds)")
     ap.add_argument("--yes", action="store_true",
@@ -312,6 +325,8 @@ def main() -> int:
     ap.add_argument("--no-pin-check", action="store_true",
                     help="with --source: skip the pin-name check (pin names are then NOT verified)")
     args = ap.parse_args()
+    if args.all:
+        args.source = args.verify = args.easyeda = args.yes = args.review = True
 
     if args.list:
         for f in sorted(EXAMPLES.glob("*.json")):
@@ -332,6 +347,7 @@ def main() -> int:
         code = _fail(log, 4, _explain_error(e))
 
     log.exit_code = code
+    print(log.summary())
     path = log.save()
     if path:
         print(f"Log saved to {path}")

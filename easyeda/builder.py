@@ -17,8 +17,10 @@ import json
 import time
 import sys
 from pathlib import Path
+from easyeda.connectivity import check_connectivity, plan_manual_jumpers
 
 from core.schemas import Netlist, Part
+from core.bom import make_bom, write_bom_csv
 from core.trace_width import trace_width_mm
 from easyeda.bridge import Bridge, BridgeError, js_value
 from easyeda.spike import JS_DRC, JS_ERC, JS_FIND, JS_IMPORT, JS_LAYOUT, JS_ROUTE, looks_smd
@@ -285,6 +287,34 @@ def routing_complete(result: dict) -> bool:
         and not result.get("failedNets")
     )
 
+def failed_routing_nets(result: dict) -> list:
+    failed = result.get("failedNets", [])
+
+    if not isinstance(failed, list):
+        return []
+
+    names = []
+
+    for item in failed:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict):
+            name = item.get("net") or item.get("name")
+            if name:
+                names.append(name)
+
+    return names
+
+MAX_MANUAL_JUMPERS = 3
+
+
+def update_jumper_bom(netlist: Netlist, jumper_count: int) -> None:
+    board_dir = Path(CURRENT_NETLIST_PATH).parent
+    bom = make_bom(netlist, jumpers=jumper_count)
+    write_bom_csv(bom, board_dir / "bom.csv")
+    print(f"  BOM updated: {jumper_count} manual wire jumper(s)")
+
+
 JS_NET_NAMES = "return (await eda.pcb_Drc.getNetRules()).map(r => r.name);"
 
 
@@ -457,12 +487,62 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
         wait_until_stable(b, JS_PCB_SIGNATURE, quiet_polls=4, timeout=600)
 
     if r is not None:
+        save_board_result(CURRENT_NETLIST_PATH, "routing.json", r)
         print(f"  routed {r.get('successNetsCount')}/{r.get('totalNetsCount')} nets on TOP+BOTTOM; failed: {r.get('failedNets')}")
         if not routing_complete(r):
+            failed = failed_routing_nets(r)
+
             print("  ERROR: PCB routing incomplete")
+            print("  failed nets:", failed)
+
+            connectivity_data = export_connectivity_data(b)
+
+            jumper_plan = plan_manual_jumpers(
+                connectivity_data,
+                failed,
+                MAX_MANUAL_JUMPERS
+            )
+
+            save_board_result(
+                CURRENT_NETLIST_PATH,
+                "manual_jumpers.json",
+                jumper_plan
+            )
+
+            print(
+                "  minimum jumpers required:",
+                jumper_plan["required_jumpers"]
+            )
+            print(
+                "  jumpers planned:",
+                jumper_plan["planned_jumpers"]
+            )
+
+            for i, jumper in enumerate(jumper_plan["jumpers"], start=1):
+                print(
+                    f"  Jumper {i}: {jumper['net']} | "
+                    f"pad {jumper['from']['pad_number']} "
+                    f"({jumper['from']['x']}, {jumper['from']['y']}) -> "
+                    f"pad {jumper['to']['pad_number']} "
+                    f"({jumper['to']['x']}, {jumper['to']['y']})"
+                )
+
+            if jumper_plan["unresolved_nets"]:
+                print(
+                    "  WARNING: These nets still need inspection:",
+                    jumper_plan["unresolved_nets"]
+                )
+
+            update_jumper_bom(
+                netlist,
+                jumper_plan["planned_jumpers"]
+            )
+
+            print("  Install the listed manual jumpers, then rerun PCB verification.")
             return False
     else:
         print("  routing result not received (timeout); checking the finished board instead")
+
 
     print("  verifying routed PCB...")
 
@@ -521,7 +601,7 @@ def main() -> int:
         return 3
 
 # --- Integrated non-destructive PCB inspection helpers ---
-from easyeda.connectivity import check_connectivity
+
 OUT = Path("output")
 BOTTOM_LAYER = 2
 TOP_LAYER = 1

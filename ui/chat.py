@@ -167,3 +167,30 @@ def build_example(example: str) -> DesignResult:
 
 def bom_rows(bom_csv: str) -> list[dict]:
     return list(csv.DictReader(io.StringIO(bom_csv))) if bom_csv.strip() else []
+
+
+def board_command(name: str, verify: bool = True, review: bool = True) -> list[str]:
+    """The command that builds a finished design in EasyEDA: the same one-command pipeline as the terminal.
+    No LCSC sourcing here: the BOM from the design page already has its part numbers."""
+    import sys
+    cmd = [sys.executable, "-u", "-m", "pipeline", "--folder", str(Path("output") / name),
+           "--easyeda", "--yes"]
+    if verify:
+        cmd.append("--verify")
+    if review:
+        cmd.append("--review")
+    return cmd
+
+
+BOARD_HINTS = (
+    ("EMPTY PCB", "In EasyEDA, open a new empty PCB tab and keep it in front."),
+    ("Apply Modifications", "In EasyEDA click the Apply Modifications button, then wait."),
+)
+
+
+def board_hint(line: str) -> str:
+    """A plain instruction for the person when the pipeline output needs a click in EasyEDA."""
+    for key, text in BOARD_HINTS:
+        if key.lower() in line.lower():
+            return text
+    return ""

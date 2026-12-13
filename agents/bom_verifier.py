@@ -97,7 +97,12 @@ def check_line(need: Need, lcsc: str, info: dict | None, check_pins: bool = Fals
         moved = [p for p in problems if "no name or description" in p]
         problems = [p for p in problems if p not in moved]
         notes += moved
+        notes = [n for n in notes if not n.startswith("EasyEDA text does not mention")]      # re-done below
         if info and info.get("found"):
+            text = _norm(candidate_text(info))
+            missing = [t for t in need.value.split() if re.search(r"\d", t) and _norm(t) not in text]
+            if missing and (info.get("name") or info.get("description")):
+                notes.append(f"EasyEDA text does not mention {', '.join(missing)}: check the value by hand")
             notes += mpn_note(need.key, candidate_text(info))
     line.problems, line.notes = problems, notes
     return line

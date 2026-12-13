@@ -15,7 +15,7 @@ EXPECTED = {                      # (catalog key, value) -> LCSC
     ("KF301-5.0-2P", "Screw terminal 2P"): "C474881",
     ("RES-0.25W", "240 0.25W"): "C58132",
     ("RES-0.25W", "1.8k 0.25W"): "C58672",
-    ("POT-5K-RV09", "5k"): "C42414342",
+    ("POT-5K-RV09", "5k"): "C60620",
     ("L7805CV", "L7805CV"): "C111887",
     ("LM317T", "LM317T"): "C361026",
 }

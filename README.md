@@ -42,6 +42,21 @@ pytest
 | `tests/` | Unit tests + prompt test cases |
 | `docs/` | SRS, architecture, team charter, sprint reports |
 
+## Run everything with ONE command
+EasyEDA Pro open, the bridge running (`node scripts/bridge-server.mjs`), a schematic page open, then:
+```bash
+python -m pipeline --example dual_rail --all                          # offline example, no Gemini key needed
+python -m pipeline --prompt "5V and adjustable 1-8V supply from 12V DC, 8x10 cm" --all   # from one plain-English line
+run_pcb.bat dual_rail                                                 # Windows shortcut for the same thing
+```
+`--all` = design, **verify every LCSC number against EasyEDA** (`--verify`), find numbers for parts that have none
+(`--source`), build parts, schematic, ERC, then (once you switch to an empty PCB tab, no Enter key: `--yes`) PCB layout,
+bottom-layer routing, DRC and the Review Agent (`--review`). It stops at the first problem and ends with a
+`Run summary` listing every stage as OK / WARN / FAIL. All results are in `output/<name>/`: `netlist.json`, `bom.csv`,
+`design_report.md`, `verify_report.json`, `erc.json`, `drc.json`, `review.json`, `agent_log.json`.
+Then export Gerber and PDF from EasyEDA (File > Export). Each flag also works on its own, for example `--verify` alone.
+Checked parts of the dual-rail board: `docs/dual_rail_parts_check.md`.
+
 ## Sourcing Agent (finds LCSC numbers for parts that have none)
 Real parts come from EasyEDA's own library search (through the bridge): no Google Search, no paid API.
 Gemini (plain generation, free tier) picks up to 3 from that list; if Gemini is down, the first results are
@@ -63,17 +78,3 @@ Sourced parts are not added to `data/components.json`: add them there and have t
 See `docs/team_charter.md` for roles, Git workflow and Definition of Done.
 
 Setup done by HAMNA
-
-## Web interface (Streamlit)
-
-```
-pip install -r requirements.txt
-streamlit run ui/app.py
-```
-
-Chat with the Spec Agent (it asks for missing details one question at a time), then read the design report
-and download the BOM and the report. EasyEDA is not needed: the page stops at the report and BOM, and
-`python -m pipeline --easyeda` builds the board. The sidebar has "Run example" for an offline demo (no Gemini
-key, no EasyEDA), "Let Gemini plan the circuit" (off = rule-based designer) and "Find LCSC numbers" (needs
-EasyEDA open with the bridge). Impossible designs show a clear one-line message instead of an error trace.
-

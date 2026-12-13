@@ -54,9 +54,12 @@ def flag_kinds(netlist: Netlist) -> dict[str, str]:
 
 
 def _same_pin(a: str, b: str) -> bool:
+    """a = our catalog pin name, b = the EasyEDA symbol's pin name."""
     a, b = a.strip().upper(), b.strip().upper()
     if a == b:
         return True
+    if (a, b) == ("K", "C"):        # diodes: EasyEDA calls the cathode 'C', our catalog 'K'. One way only,
+        return True                 # so a catalog 'C' (collector) is never accepted for an EasyEDA cathode.
     return any(a in group and b in group for group in PIN_ALIASES)
 
 

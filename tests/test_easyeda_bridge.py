@@ -178,3 +178,16 @@ def test_wait_for_empty_pcb_gives_up_after_the_timeout():
 def test_pcb_component_count_is_none_without_a_pcb_tab():
     from easyeda import builder
     assert builder.pcb_component_count(_CountBridge([BridgeError("x")])) is None
+
+
+def test_diode_cathode_k_in_our_catalog_matches_c_in_easyeda():
+    """Found on a real EasyEDA run: the 1N4007 symbol names pin 1 'C', our catalog 'K' (both = cathode)."""
+    from easyeda.builder import _same_pin, compare_pins
+    from core.schemas import Part
+    d = Part(ref="D1", value="1N4007-TP", description="d", catalog_key="1N4007-TP", lcsc="C78736", package=None,
+             pins={"1": "K", "2": "A"}, pinout_verified=True)
+    errors, _ = compare_pins(d, [{"number": 1, "name": "C"}, {"number": 2, "name": "A"}])
+    assert errors == []
+    assert _same_pin("K", "C")
+    assert not _same_pin("C", "K")          # a catalog collector is never taken for a cathode
+    assert not _same_pin("A", "C")

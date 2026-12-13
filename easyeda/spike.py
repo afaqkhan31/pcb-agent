@@ -129,7 +129,7 @@ JS_ERC = "return await eda.sch_Drc.check(false, false, true);"
 JS_IMPORT = "return await eda.pcb_Document.importChanges();"
 JS_LAYOUT = "return await eda.pcb_Document.autoLayout();"
 JS_ROUTE = """
-return await eda.pcb_Document.autoRouting({ layers: [2] });
+return await eda.pcb_Document.autoRouting({ layers: [1, 2] });
 """
 JS_DRC = "return await eda.pcb_Drc.check(false, false, true);"
 JS_RULES = """

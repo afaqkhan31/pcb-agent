@@ -357,6 +357,68 @@ def wait_until_stable(b, js, quiet_polls=3, poll=5.0, timeout=300, sleep=None, s
     return False
 
 
+def js_widen_tracks(changes: list) -> str:
+    return f"""
+const changes = {js_value(changes)};
+let n = 0;
+for (const c of changes) {{
+  const line = await eda.pcb_PrimitiveLine.modify(c.id, {{ lineWidth: c.width }});
+  if (line) {{ n += 1; }}
+}}
+return n;
+"""
+
+
+def widen_plan(tracks: list, widths_mm: dict) -> tuple[list, list]:
+    """(changes to make, undo list) for tracks thinner than the width their net needs."""
+    todo, undo = [], []
+    for t in tracks:
+        need = mm_to_mil(widths_mm.get(t["net"], 0))
+        if need and float(t["width"]) + 0.01 < need:
+            todo.append({"id": t["id"], "width": need})
+            undo.append({"id": t["id"], "width": float(t["width"])})
+    return todo, undo
+
+
+def widen_tracks(b: Bridge, netlist: Netlist) -> None:
+    """Make power tracks as wide as they need to be. The DRC decides: if widening makes it worse
+    (shorts happened before), put every track back to its old width."""
+    todo, undo = widen_plan(b.run(JS_GET_TRACKS) or [], calculate_net_widths(netlist))
+    if not todo:
+        print("  tracks already wide enough")
+        return
+    before = len(b.run(JS_DRC) or [])
+    b.run(js_widen_tracks(todo))
+    after = len(b.run(JS_DRC) or [])
+    if after > before:
+        b.run(js_widen_tracks(undo))
+        print(f"  WARNING: widening {len(todo)} tracks caused DRC problems, so they were put back. Widen by hand.")
+    else:
+        print(f"  widened {len(todo)} track segments to their required width")
+
+
+JS_GND_POUR = """
+const outline = %s;
+const m = 20;
+const poly = eda.pcb_MathPolygon.createPolygon([
+  outline.x1 + m, outline.y1 + m, 'L', outline.x2 - m, outline.y1 + m,
+  outline.x2 - m, outline.y2 - m, outline.x1 + m, outline.y2 - m, outline.x1 + m, outline.y1 + m
+]);
+const pour = await eda.pcb_PrimitivePour.create('GND', 2, poly);
+if (!pour) { throw new Error('GND copper area was not created'); }
+if (typeof pour.rebuildCopperRegion === 'function') { await pour.rebuildCopperRegion(); }
+return true;
+"""
+
+
+def add_gnd_pour(b: Bridge, outline: dict) -> None:
+    try:
+        b.run(JS_GND_POUR % js_value(outline))
+        print("  GND copper area added on the bottom layer")
+    except BridgeError as e:
+        print(f"  WARNING: GND copper area not added ({e}). Add it by hand: Place > Copper Area, net GND, bottom.")
+
+
 def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  import from schematic:", b.run(JS_IMPORT))
     if not wait_for_import(b, [n.name for n in netlist.nets]):
@@ -382,7 +444,8 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     # the bridge gives up, so on a timeout we wait until the PCB stops changing, then carry on.
     r = None
     print("  tidy layout:", b.run(JS_TIDY_LAYOUT_TEMPLATE.replace("TERMINAL_ROTATION", str(TERMINAL_ROTATION))))
-    print("  board outline:", b.run(JS_OUTLINE))
+    outline = b.run(JS_OUTLINE)
+    print("  board outline:", outline)
 
     try:
         r = b.run(JS_ROUTE)
@@ -394,7 +457,7 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
         wait_until_stable(b, JS_PCB_SIGNATURE, quiet_polls=4, timeout=600)
 
     if r is not None:
-        print(f"  routed {r.get('successNetsCount')}/{r.get('totalNetsCount')} nets on BOTTOM; failed: {r.get('failedNets')}")
+        print(f"  routed {r.get('successNetsCount')}/{r.get('totalNetsCount')} nets on TOP+BOTTOM; failed: {r.get('failedNets')}")
         if not routing_complete(r):
             print("  ERROR: PCB routing incomplete")
             return False
@@ -404,6 +467,12 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  verifying routed PCB...")
 
     verify_pcb_tracks(b, netlist)
+    try:
+        widen_tracks(b, netlist)
+    except BridgeError as e:
+        print(f"  WARNING: could not widen tracks ({e}).")
+    if isinstance(outline, dict) and outline.get("success"):
+        add_gnd_pour(b, outline)
     verify_connectivity(b)
     check_drc(b)
 
@@ -455,6 +524,8 @@ def main() -> int:
 from easyeda.connectivity import check_connectivity
 OUT = Path("output")
 BOTTOM_LAYER = 2
+TOP_LAYER = 1
+COPPER_LAYERS = (TOP_LAYER, BOTTOM_LAYER)
 MIL_PER_MM = 1 / 0.0254
 
 JS_SAFE_LAYOUT = """
@@ -778,7 +849,7 @@ def update_pcb_track_widths(
                 "No calculated width for PCB net: " + str(net)
             )
 
-        if track["layer"] != BOTTOM_LAYER:
+        if track["layer"] not in COPPER_LAYERS:
             raise RuntimeError(
                 "Track found outside bottom layer: " + str(net)
             )
@@ -896,7 +967,7 @@ def verify_pcb_tracks(
     for track in tracks:
         net = track["net"]
 
-        if track["layer"] != BOTTOM_LAYER:
+        if track["layer"] not in COPPER_LAYERS:
             raise RuntimeError(
                 "Track found outside bottom layer: " + str(net)
             )
@@ -915,7 +986,7 @@ def verify_pcb_tracks(
             narrow.setdefault(net, [float(track["width"]), minimum_width])
 
     print("  Total tracks:", len(tracks))
-    print("  All tracks are on bottom layer")
+    print("  All tracks are on a copper layer")
     if narrow:
         # EasyEDA's router ignores the per-net width profile (seen on a real run: 10 mil everywhere).
         # Widening after routing caused shorts before, so warn and let the DRC below judge the board.

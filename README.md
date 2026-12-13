@@ -42,6 +42,38 @@ pytest
 | `tests/` | Unit tests + prompt test cases |
 | `docs/` | SRS, architecture, team charter, sprint reports |
 
+## Sourcing Agent (finds LCSC numbers for parts that have none)
+Real parts come from EasyEDA's own library search (through the bridge): no Google Search, no paid API.
+Gemini (plain generation, free tier) picks up to 3 from that list; if Gemini is down, the first results are
+used. Plain code then checks every proposal before it can be used: not already another catalog part's
+number, found in EasyEDA, through-hole, and pin names match. Rejected proposals are logged with the reason in `sourcing_log.json` and in
+`design_report.md`. Needs the EasyEDA bridge running (and a schematic page open for the pin check).
+```bash
+python -m pipeline --prompt "..." --source            # sourcing inside the pipeline
+python -m agents.sourcing_agent output/<name>/netlist.json
+python -m agents.sourcing_agent --part RES-0.25W --value 2.7k    # source one part by hand
+```
+Add `--no-pin-check` if no schematic page is open (pin names are then NOT verified).
+A part is accepted only if EasyEDA's own text confirms it: for a resistor it must say resistor, the right
+value and the right power (for example 2.7k and 0.25W / 250mW / 1/4W), and not be surface-mount. A part
+with no name or description is rejected, never guessed.
+Debug: `python -m agents.sourcing_agent --inspect "2.7k resistor"` prints the raw EasyEDA records.
+Sourced parts are not added to `data/components.json`: add them there and have them reviewed.
+
 See `docs/team_charter.md` for roles, Git workflow and Definition of Done.
 
 Setup done by HAMNA
+
+## Web interface (Streamlit)
+
+```
+pip install -r requirements.txt
+streamlit run ui/app.py
+```
+
+Chat with the Spec Agent (it asks for missing details one question at a time), then read the design report
+and download the BOM and the report. EasyEDA is not needed: the page stops at the report and BOM, and
+`python -m pipeline --easyeda` builds the board. The sidebar has "Run example" for an offline demo (no Gemini
+key, no EasyEDA), "Let Gemini plan the circuit" (off = rule-based designer) and "Find LCSC numbers" (needs
+EasyEDA open with the bridge). Impossible designs show a clear one-line message instead of an error trace.
+

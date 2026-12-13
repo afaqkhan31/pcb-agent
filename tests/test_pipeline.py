@@ -28,3 +28,16 @@ def test_pipeline_examples_run_offline(name):
     assert res.returncode == 0, res.stdout + res.stderr
     netlist = json.loads(open(f"output/{name}/netlist.json").read())
     assert netlist["parts"]
+
+
+def test_verify_stops_the_run_when_a_part_number_is_wrong(monkeypatch, tmp_path, capsys):
+    """--verify: a number EasyEDA does not know stops the run before the BOM, with a clear message."""
+    import pipeline
+    from pathlib import Path
+    monkeypatch.setattr("agents.bom_verifier.bridge_verifier",
+                        lambda check_pins=False: (lambda ids: {i: {"found": False} for i in ids}))
+    monkeypatch.setattr("sys.argv", ["pipeline", "--example", "dual_rail", "--verify"])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pipeline, "EXAMPLES", Path(__file__).resolve().parents[1] / "examples")
+    assert pipeline.main() == 1
+    assert "Stopping" in capsys.readouterr().out

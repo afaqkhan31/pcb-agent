@@ -311,14 +311,30 @@ def wait_for_import(b: Bridge, names: list[str], timeout: float = 180, poll: flo
     return False
 
 
+def apply_net_rules_retry(b, netlist, tries=3, pause=3.0, sleep=None):
+    """EasyEDA can lag after creating net classes: retry 'Missing net rules'."""
+    import time
+    sleep = sleep or time.sleep
+    for i in range(tries):
+        try:
+            return b.run(js_apply_net_rules(netlist))
+        except Exception as e:  # noqa: BLE001
+            if "Missing net rules" not in str(e) or i == tries - 1:
+                raise
+            print(f"  net rules not ready yet, retrying ({i + 1}/{tries - 1})...")
+            sleep(pause)
+
+
 def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  import from schematic:", b.run(JS_IMPORT))
     if not wait_for_import(b, [n.name for n in netlist.nets]):
         print("  ERROR: the nets never appeared on the PCB. In EasyEDA click 'Apply Modifications' "
               "(Design > Update/Convert Schematic to PCB) and run this stage again.")
         return False
+    names = [n.name for n in netlist.nets]
     print("  net classes:", b.run(js_net_classes(net_classes(netlist))))
-    print("  applied trace profiles:", b.run(js_apply_net_rules(netlist)))
+    wait_for_import(b, names, timeout=60)
+    print("  applied trace profiles:", apply_net_rules_retry(b, netlist))
 
     widths = net_widths(netlist)
     print("  trace widths to set in Design Rules (mm):",

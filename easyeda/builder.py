@@ -325,6 +325,38 @@ def apply_net_rules_retry(b, netlist, tries=3, pause=3.0, sleep=None):
             sleep(pause)
 
 
+JS_PCB_SIGNATURE = """
+const comps = await eda.pcb_PrimitiveComponent.getAll();
+const lines = await eda.pcb_PrimitiveLine.getAll();
+return [comps.map(c => [c.getState_X(), c.getState_Y()].join(',')).join(';'), lines.length];
+"""
+
+
+def is_timeout(err) -> bool:
+    return "timed out" in str(err).lower()
+
+
+def wait_until_stable(b, js, quiet_polls=3, poll=5.0, timeout=300, sleep=None, say=print) -> bool:
+    """Poll until the value from `js` is the same `quiet_polls` times in a row (EasyEDA finished)."""
+    sleep = sleep or time.sleep
+    last, same, waited = None, 0, 0.0
+    while waited <= timeout:
+        try:
+            cur = b.run(js)
+        except BridgeError:
+            cur = None  # EasyEDA busy: counts as 'still changing'
+        if cur is not None and cur == last:
+            same += 1
+            if same >= quiet_polls:
+                return True
+        else:
+            same, last = 0, cur
+        sleep(poll)
+        waited += poll
+    say("  WARNING: EasyEDA still seems busy; continuing anyway.")
+    return False
+
+
 def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  import from schematic:", b.run(JS_IMPORT))
     if not wait_for_import(b, [n.name for n in netlist.nets]):
@@ -346,19 +378,33 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  trace widths to set in Design Rules (mm):",
           ", ".join(f"{n}={w:.2f}" for n, w in widths.items()))
 
-    print("  auto layout:", b.run(JS_LAYOUT))
+    # Auto layout / routing can run longer than the bridge's 30 s limit. EasyEDA keeps working after
+    # the bridge gives up, so on a timeout we wait until the PCB stops changing, then carry on.
+    r = None
+    try:
+        print("  auto layout:", b.run(JS_LAYOUT))
+    except BridgeError as e:
+        if not is_timeout(e):
+            raise
+        print("  auto layout is taking a while; waiting for EasyEDA to finish...")
+        wait_until_stable(b, JS_PCB_SIGNATURE)
 
     try:
         r = b.run(JS_ROUTE)
     except BridgeError as e:
-        print(f"  routing still running or failed ({e}). Wait for EasyEDA, then run the drc stage.")
-        return False
+        if not is_timeout(e):
+            print(f"  routing failed ({e}). Run the drc stage after fixing it.")
+            return False
+        print("  routing is taking a while; waiting for EasyEDA to finish...")
+        wait_until_stable(b, JS_PCB_SIGNATURE, quiet_polls=4, timeout=600)
 
-    print(f"  routed {r.get('successNetsCount')}/{r.get('totalNetsCount')} nets on BOTTOM; failed: {r.get('failedNets')}")
-
-    if not routing_complete(r):
-        print("  ERROR: PCB routing incomplete")
-        return False
+    if r is not None:
+        print(f"  routed {r.get('successNetsCount')}/{r.get('totalNetsCount')} nets on BOTTOM; failed: {r.get('failedNets')}")
+        if not routing_complete(r):
+            print("  ERROR: PCB routing incomplete")
+            return False
+    else:
+        print("  routing result not received (timeout); checking the finished board instead")
 
     print("  verifying routed PCB...")
 

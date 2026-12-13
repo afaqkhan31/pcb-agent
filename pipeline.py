@@ -6,6 +6,8 @@
   python -m pipeline --example dual_rail      offline demo from examples/ (no API key needed)
   python -m pipeline --example dual_rail --easyeda   ...and build it in EasyEDA Pro
   python -m pipeline --list                   list the offline examples
+  python -m pipeline --example dual_rail --all      EVERYTHING: design, verify, source, build, route, review
+  python -m pipeline --prompt "..." --all           same, from one plain-English line
   python -m pipeline --example dual_rail --verify   check every LCSC number against EasyEDA (bridge needed)
   python -m pipeline --prompt "..." --source  Sourcing Agent finds + verifies LCSC numbers for parts
                                               that have none (needs Gemini AND the EasyEDA bridge)
@@ -76,6 +78,15 @@ class AgentLog:
         finally:
             entry["seconds"] = round(time.monotonic() - t0, 2)
 
+    def summary(self) -> str:
+        """One line per stage, printed at the end of every run (what worked, what stopped)."""
+        icons = {"ok": "OK  ", "failed": "FAIL", "partial": "WARN", "needs_input": "ASK "}
+        lines = ["", "Run summary:"]
+        for st in self.stages:
+            lines.append(f"  {icons.get(st['status'], '??  ')} {st['stage']:<16} {st['seconds'] or 0:>6.1f}s  {st['detail']}")
+        lines.append(f"  Result: {'ALL STAGES OK' if self.exit_code == 0 else 'STOPPED, see the FAIL line above'}")
+        return "\n".join(lines)
+
     def save(self) -> Path | None:
         path = Path("output") / self.name / "agent_log.json"
         data = {
@@ -106,10 +117,26 @@ def _easyeda_stage(log: AgentLog, netlist, name: str, netlist_path: Path | None 
         return ok
 
 
+def _review_stage(log: AgentLog, netlist, out: Path) -> bool:
+    """Review Agent after routing: check ERC+DRC, explain, apply allowed fixes, save review.json."""
+    from agents.review_agent import BuilderRunner, review_board, save_report
+    from easyeda import builder
+    builder.CURRENT_NETLIST_PATH = str(out / "netlist.json")
+    with log.stage("review") as st:
+        report = review_board(BuilderRunner(netlist))
+        out.mkdir(parents=True, exist_ok=True)
+        save_report(report, out)
+        print(report.text())
+        st["detail"] = f"{'clean' if report.clean else 'NOT clean'} after {len(report.rounds)} round(s)"
+        if not report.clean:
+            st["status"] = "failed"
+        return report.clean
+
+
 # ------------------------------------------------------------------ run
 def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: bool,
         easyeda: bool, log: AgentLog, source_lcsc: bool = False, check_pins: bool = True,
-        verify_bom: bool = False, assume_yes: bool = False) -> int:
+        verify_bom: bool = False, assume_yes: bool = False, review: bool = False) -> int:
     log.name = name
     out = Path("output") / name
 
@@ -203,6 +230,13 @@ def run(name: str, request: str, spec: Spec, plan: DesignPlan | None, use_llm: b
                     return 1
         else:
             input("\nSwitch EasyEDA to an EMPTY PCB tab, then press Enter...")
+        if review:                                      # Review Agent: explains ERC/DRC, allowed fixes only
+            if not _easyeda_stage(log, design.netlist, "pcb", out / "netlist.json"):
+                return 1
+            if not _review_stage(log, design.netlist, out):
+                return 1
+            print("\nBoard built in EasyEDA and reviewed: parts, sch, erc, pcb, drc all clean.")
+            return 0
         for stage in ("pcb", "drc"):
             if not _easyeda_stage(log, design.netlist, stage, out / "netlist.json"):
                 return 1
@@ -241,7 +275,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             plan = DesignPlan.model_validate(data["plan"])
             st["detail"] = f"loaded from examples/{args.example}.json"
         return run(args.example, data["request"], spec, plan, False, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify, args.yes)
+                   args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
     if args.prompt:
         from agents.spec_agent import analyze_prompt
@@ -258,7 +292,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
             print("Add the answers to your prompt and run again.")
             return _needs_detail(spec, log)
         return run(_slug(spec.summary), args.prompt, spec, None, not args.no_llm, args.easyeda, log,
-                   args.source, not args.no_pin_check, args.verify, args.yes)
+                   args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
     from agents.spec_agent import interview
     with log.stage("spec") as st:
@@ -268,7 +302,7 @@ def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
         print("\nStill missing:", ", ".join(spec.missing_fields), "- can't design yet.")
         return _needs_detail(spec, log)
     return run(_slug(spec.summary), conversation, spec, None, not args.no_llm, args.easyeda, log,
-               args.source, not args.no_pin_check, args.verify, args.yes)
+               args.source, not args.no_pin_check, args.verify, args.yes, args.review)
 
 
 def main() -> int:
@@ -282,11 +316,17 @@ def main() -> int:
                     help="Sourcing Agent: find and verify LCSC numbers for parts that have none")
     ap.add_argument("--verify", action="store_true",
                     help="check EVERY LCSC number against EasyEDA first (exists, through-hole, right value)")
+    ap.add_argument("--all", action="store_true",
+                    help="the whole pipeline in one go: --source --verify --easyeda --yes --review")
+    ap.add_argument("--review", action="store_true",
+                    help="with --easyeda: Review Agent explains ERC/DRC and applies the allowed fixes (max 3 rounds)")
     ap.add_argument("--yes", action="store_true",
                     help="with --easyeda: do not wait for the Enter key; just wait for an empty PCB tab")
     ap.add_argument("--no-pin-check", action="store_true",
                     help="with --source: skip the pin-name check (pin names are then NOT verified)")
     args = ap.parse_args()
+    if args.all:
+        args.source = args.verify = args.easyeda = args.yes = args.review = True
 
     if args.list:
         for f in sorted(EXAMPLES.glob("*.json")):
@@ -307,6 +347,7 @@ def main() -> int:
         code = _fail(log, 4, _explain_error(e))
 
     log.exit_code = code
+    print(log.summary())
     path = log.save()
     if path:
         print(f"Log saved to {path}")

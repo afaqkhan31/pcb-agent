@@ -15,6 +15,7 @@ No LLM and no guessing: plain code compares what EasyEDA says with what the cata
 
   python -m agents.bom_verifier output/dual_rail/netlist.json
   python -m agents.bom_verifier output/dual_rail/netlist.json --pins
+  python -m agents.bom_verifier --lcsc C118907 C60620      what does EasyEDA know about these numbers?
 Owner: Hamdan.
 """
 from __future__ import annotations
@@ -27,7 +28,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from agents.sourcing_agent import (Need, VerifyFn, _norm, bridge_verifier, candidate_text,
-                                   check_candidate)
+                                   check_candidate, looks_surface_mount)
 from core.schemas import Netlist
 from easyeda.bridge import BridgeError
 
@@ -96,7 +97,12 @@ def check_line(need: Need, lcsc: str, info: dict | None, check_pins: bool = Fals
         moved = [p for p in problems if "no name or description" in p]
         problems = [p for p in problems if p not in moved]
         notes += moved
+        notes = [n for n in notes if not n.startswith("EasyEDA text does not mention")]      # re-done below
         if info and info.get("found"):
+            text = _norm(candidate_text(info))
+            missing = [t for t in need.value.split() if re.search(r"\d", t) and _norm(t) not in text]
+            if missing and (info.get("name") or info.get("description")):
+                notes.append(f"EasyEDA text does not mention {', '.join(missing)}: check the value by hand")
             notes += mpn_note(need.key, candidate_text(info))
     line.problems, line.notes = problems, notes
     return line
@@ -124,11 +130,42 @@ def verify_netlist(netlist: Netlist, verify: VerifyFn | None = None, check_pins:
     return report
 
 
+def probe(ids: list[str], bridge=None) -> list[dict]:
+    """What EasyEDA knows about bare LCSC numbers (to try replacement parts before using them)."""
+    from easyeda.bridge import Bridge
+    from easyeda.spike import js_parts
+    return (bridge or Bridge()).run(js_parts([i.upper() for i in ids])) or []
+
+
+def format_probe(rows: list[dict]) -> str:
+    out = []
+    for r in rows:
+        if not r.get("found"):
+            out.append(f"  NOT IN EASYEDA  {r['lcsc']}")
+            continue
+        smd = " (looks SMD!)" if looks_surface_mount(r.get("footprint")) else ""
+        out.append(f"  FOUND  {r['lcsc']}  name={r.get('name') or '?'}  footprint={r.get('footprint') or '?'}{smd}")
+        if r.get("description"):
+            out.append(f"         {str(r['description'])[:200]}")
+    return "\n".join(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Check every LCSC number of a netlist against EasyEDA")
-    ap.add_argument("netlist", help="path to output/<board>/netlist.json")
+    ap.add_argument("netlist", nargs="?", help="path to output/<board>/netlist.json")
+    ap.add_argument("--lcsc", nargs="+", metavar="C12345",
+                    help="instead of a netlist: show what EasyEDA knows about these LCSC numbers")
     ap.add_argument("--pins", action="store_true", help="also check pin names (needs a schematic page open)")
     args = ap.parse_args()
+    if args.lcsc:
+        try:
+            print(format_probe(probe(args.lcsc)))
+        except BridgeError as e:
+            print(f"EasyEDA bridge problem: {e}. Start the EasyEDA bridge and try again.")
+            return 3
+        return 0
+    if not args.netlist:
+        ap.error("give a netlist.json path, or --lcsc C12345 ...")
     path = Path(args.netlist)
     netlist = Netlist.model_validate_json(path.read_text(encoding="utf-8"))
     try:

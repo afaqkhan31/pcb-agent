@@ -255,7 +255,16 @@ class BuilderRunner:
 
     def check(self) -> tuple[list[dict], list[dict]]:
         from easyeda.spike import JS_DRC, JS_ERC
-        return (self.bridge.run(JS_ERC) or []), (self.bridge.run(JS_DRC) or [])
+        from easyeda.bridge import BridgeError
+        try:
+            erc = self.bridge.run(JS_ERC) or []
+        except BridgeError as e:
+            # Seen on a real run: with the PCB tab open the schematic ERC cannot run.
+            # The ERC already passed at the schematic stage, so skip it here.
+            if "not support check sch drc" not in str(e):
+                raise
+            erc = []
+        return erc, (self.bridge.run(JS_DRC) or [])
 
     def apply(self, action: ReviewAction) -> bool:
         if action not in AUTO_FIXES:
@@ -269,6 +278,25 @@ class BuilderRunner:
         except RuntimeError as e:                      # stage_pcb raises when DRC still fails
             print(f"  (reroute finished with DRC problems: {e})")
             return True
+
+
+def report_to_dict(report: ReviewReport) -> dict:
+    return {
+        "clean": report.clean,
+        "rounds": [{"number": r.number, "applied": r.applied,
+                    "issues": [{"id": f.issue.id, "source": f.issue.source, "rule": f.issue.rule,
+                                "net": f.issue.net, "explanation": f.explanation, "action": f.action.value}
+                               for f in r.findings]} for r in report.rounds],
+        "remaining": [{"rule": f.issue.rule, "net": f.issue.net, "explanation": f.explanation}
+                      for f in report.remaining],
+        "log": report.log}
+
+
+def save_report(report: ReviewReport, folder: Path) -> Path:
+    """Write review.json next to the netlist (used by the CLI and by the pipeline)."""
+    out = Path(folder) / "review.json"
+    out.write_text(json.dumps(report_to_dict(report), indent=2), encoding="utf-8")
+    return out
 
 
 def main() -> int:
@@ -286,17 +314,7 @@ def main() -> int:
         print(f"  ERROR: {e}")
         return 3
     print(report.text())
-    out = Path(sys.argv[1]).parent / "review.json"
-    out.write_text(json.dumps({
-        "clean": report.clean,
-        "rounds": [{"number": r.number, "applied": r.applied,
-                    "issues": [{"id": f.issue.id, "source": f.issue.source, "rule": f.issue.rule,
-                                "net": f.issue.net, "explanation": f.explanation, "action": f.action.value}
-                               for f in r.findings]} for r in report.rounds],
-        "remaining": [{"rule": f.issue.rule, "net": f.issue.net, "explanation": f.explanation}
-                      for f in report.remaining],
-        "log": report.log}, indent=2), encoding="utf-8")
-    print("  saved", out)
+    print("  saved", save_report(report, Path(sys.argv[1]).parent))
     return 0 if report.clean else 2
 
 

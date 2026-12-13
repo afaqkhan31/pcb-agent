@@ -71,12 +71,22 @@ const findDevice = async (lcsc) => {
 """
 
 
+# EasyEDA's getByLcscIds record usually has NO name/description: the facts (value, power, type, MPN)
+# are in otherProperty. This turns the useful ones into text, so identity checks have something to read.
+JS_TEXT = """
+const SKIP = /^(Symbol|Footprint|3D Model|3D Model Transform|3D Model Title|Designator|Add into BOM|Convert to PCB|Supplier|Name)$/;
+const propText = (d) => Object.entries(d.otherProperty || {}).filter(([k, v]) => typeof v === 'string'
+  && v.length <= 80 && !SKIP.test(k) && !/^https?:/i.test(v) && !/^[0-9a-f-]{20,}$/i.test(v))
+  .map(([k, v]) => k + ': ' + v).join('; ');
+"""
+
+
 def js_parts(lcsc_ids: list[str]) -> str:
-    return JS_FIND + f"""
+    return JS_FIND + JS_TEXT + f"""
 const out = [];
 for (const id of {js_value(lcsc_ids)}) {{
   const d = await findDevice(id);
-  out.push(d ? {{ lcsc: id, found: true, name: d.name, footprint: d.footprintName || (d.footprint && d.footprint.name), description: d.description }}
+  out.push(d ? {{ lcsc: id, found: true, name: d.name || (d.otherProperty && d.otherProperty['Manufacturer Part']) || null, footprint: d.footprintName || (d.footprint && d.footprint.name), description: d.description || propText(d) }}
              : {{ lcsc: id, found: false }});
 }}
 return out;

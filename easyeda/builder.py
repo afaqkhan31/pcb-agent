@@ -381,13 +381,8 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     # Auto layout / routing can run longer than the bridge's 30 s limit. EasyEDA keeps working after
     # the bridge gives up, so on a timeout we wait until the PCB stops changing, then carry on.
     r = None
-    try:
-        print("  auto layout:", b.run(JS_LAYOUT))
-    except BridgeError as e:
-        if not is_timeout(e):
-            raise
-        print("  auto layout is taking a while; waiting for EasyEDA to finish...")
-        wait_until_stable(b, JS_PCB_SIGNATURE)
+    print("  tidy layout:", b.run(JS_TIDY_LAYOUT_TEMPLATE.replace("TERMINAL_ROTATION", str(TERMINAL_ROTATION))))
+    print("  board outline:", b.run(JS_OUTLINE))
 
     try:
         r = b.run(JS_ROUTE)
@@ -542,6 +537,36 @@ for (const b of bounds) {
 }
 
 return results;
+"""
+
+
+# Screw terminals sit on the bottom edge with the wire entry facing outwards.
+# If they come out facing the wrong way, change this to 90 (or 0 / 180).
+TERMINAL_ROTATION = 270
+
+JS_TIDY_LAYOUT_TEMPLATE = """
+const comps = await eda.pcb_PrimitiveComponent.getAll();
+const rows = { J: [], U: [], R: [], D: [], C: [] };
+for (const c of comps) {
+  const d = c.getState_Designator() || '';
+  const k = rows[d[0]] ? d[0] : 'C';
+  rows[k].push(c);
+}
+const order = { J: 0, U: 1, R: 2, D: 3, C: 4 };
+const gapY = 700;
+const out = [];
+for (const k of Object.keys(rows)) {
+  const list = rows[k].sort((a, b) => a.getState_Designator().localeCompare(b.getState_Designator(), undefined, { numeric: true }));
+  const pitch = k === 'J' ? 1000 : 650;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const props = { x: i * pitch, y: order[k] * gapY };
+    if (k === 'J') { props.rotation = TERMINAL_ROTATION; }
+    await eda.pcb_PrimitiveComponent.modify(c.getState_PrimitiveId(), props);
+    out.push(c.getState_Designator());
+  }
+}
+return out;
 """
 
 

@@ -331,10 +331,16 @@ def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
         print("  ERROR: the nets never appeared on the PCB. In EasyEDA click 'Apply Modifications' "
               "(Design > Update/Convert Schematic to PCB) and run this stage again.")
         return False
-    names = [n.name for n in netlist.nets]
-    print("  net classes:", b.run(js_net_classes(net_classes(netlist))))
-    wait_for_import(b, names, timeout=60)
-    print("  applied trace profiles:", apply_net_rules_retry(b, netlist))
+    # Order matters: once net classes exist, getNetRules() no longer lists the plain nets
+    # (seen on a real run), so set the trace profiles first, then create the classes.
+    try:
+        print("  applied trace profiles:", apply_net_rules_retry(b, netlist))
+    except BridgeError as e:
+        print(f"  WARNING: trace profiles not applied ({e}). Set widths by hand; continuing.")
+    try:
+        print("  net classes:", b.run(js_net_classes(net_classes(netlist))))
+    except BridgeError as e:
+        print(f"  WARNING: net classes not created ({e}); continuing.")
 
     widths = net_widths(netlist)
     print("  trace widths to set in Design Rules (mm):",

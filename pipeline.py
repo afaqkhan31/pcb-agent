@@ -267,7 +267,23 @@ def _needs_detail(spec: Spec, log: AgentLog) -> int:
     return 1
 
 
+def load_folder(folder: str):
+    """spec.json + plan.json of an earlier run -> (name, request, Spec, DesignPlan).
+    Lets the web page build the SAME design in EasyEDA without asking Gemini again."""
+    path = Path(folder)
+    spec = Spec.model_validate(json.loads((path / "spec.json").read_text(encoding="utf-8")))
+    plan = DesignPlan.model_validate(json.loads((path / "plan.json").read_text(encoding="utf-8")))
+    return path.name, spec.summary, spec, plan
+
+
 def _dispatch(args: argparse.Namespace, log: AgentLog) -> int:
+    if args.folder:
+        with log.stage("spec") as st:
+            name, request, spec, plan = load_folder(args.folder)
+            st["detail"] = f"loaded from {args.folder}"
+        return run(name, request, spec, plan, False, args.easyeda, log,
+                   args.source, not args.no_pin_check, args.verify, args.yes, args.review)
+
     if args.example:
         with log.stage("spec") as st:
             data = json.loads((EXAMPLES / f"{args.example}.json").read_text(encoding="utf-8"))
@@ -309,6 +325,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="AI PCB Designer pipeline")
     ap.add_argument("--prompt", help="the whole request in one line (no questions asked)")
     ap.add_argument("--example", help="name of a file in examples/ (offline, no API key)")
+    ap.add_argument("--folder", help="an earlier output/<name> folder: build that same design again (no Gemini)")
     ap.add_argument("--list", action="store_true", help="list offline examples")
     ap.add_argument("--no-llm", action="store_true", help="design with rules instead of Gemini")
     ap.add_argument("--easyeda", action="store_true", help="build the result in EasyEDA Pro")
@@ -333,7 +350,7 @@ def main() -> int:
             print(f"{f.stem:12} {json.loads(f.read_text(encoding='utf-8'))['request']}")
         return 0
 
-    request = args.prompt or args.example or "interactive"
+    request = args.prompt or args.example or args.folder or "interactive"
     log = AgentLog(request, _slug(request))
     try:
         code = _dispatch(args, log)

@@ -165,10 +165,10 @@
   },
   {
     "mpn": "POT-5K-RV09",
-    "lcsc": "C42414342",
+    "lcsc": "C60620",
     "category": "potentiometer",
-    "description": "5k linear potentiometer, through-hole",
-    "package": "Through Hole, RV09 rotary",
+    "description": "5k trimmer potentiometer, through-hole",
+    "package": "Through Hole, 3296W trimmer",
     "pins": {
       "1": "1",
       "2": "W",
@@ -177,7 +177,7 @@
     "v_max": 10,
     "i_max_a": null,
     "power_w": null,
-    "notes": "CTR R09711N0-FR20A13-B502-00Y, 50 mW. Middle pin = wiper. Alt trimmer: 3296W-1-502 C118907. Pins: standard for package, verify in EasyEDA."
+    "notes": "Bourns 3296W-1-502LF, 25-turn screwdriver trimmer, 500 mW. Middle pin = wiper. In the EasyEDA library (footprint RES-ADJ-TH_3296W). Replaced CTR C42414342, which EasyEDA does not have. Alt: BOCHEN 3296W-1-502 C118907. Pins: standard for package, verify in EasyEDA."
   },
   {
     "mpn": "POT-10K-RV09",

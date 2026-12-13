@@ -255,7 +255,16 @@ class BuilderRunner:
 
     def check(self) -> tuple[list[dict], list[dict]]:
         from easyeda.spike import JS_DRC, JS_ERC
-        return (self.bridge.run(JS_ERC) or []), (self.bridge.run(JS_DRC) or [])
+        from easyeda.bridge import BridgeError
+        try:
+            erc = self.bridge.run(JS_ERC) or []
+        except BridgeError as e:
+            # Seen on a real run: with the PCB tab open the schematic ERC cannot run.
+            # The ERC already passed at the schematic stage, so skip it here.
+            if "not support check sch drc" not in str(e):
+                raise
+            erc = []
+        return erc, (self.bridge.run(JS_DRC) or [])
 
     def apply(self, action: ReviewAction) -> bool:
         if action not in AUTO_FIXES:

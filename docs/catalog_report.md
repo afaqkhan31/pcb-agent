@@ -13,7 +13,7 @@ Result: `python -m core.catalog_todo` shows **26/26 template parts ready**, plus
 | KBP206 | C2494 | MDD KBP206 | KBP | 600 V, 2 A | in stock | + ~ ~ - (datasheet) |
 | L7809CV | C8091 | ST L7809CV | TO-220 | 35 V in, 1.5 A | in stock | 1 IN, 2 GND, 3 OUT |
 | L7812CV | C2914 | ST L7812CV-DG | TO-220 | 35 V in, 1.5 A | in stock | 1 IN, 2 GND, 3 OUT |
-| POT-5K-RV09 | C42414342 | CTR R09711N0-FR20A13-B502-00Y | RV09 rotary, THT | 50 mW | 166 | alt trimmer 3296W-1-502 C118907 |
+| POT-5K-RV09 | C60620 | BOURNS 3296W-1-502LF | 3296W trimmer, THT | 500 mW | 14,870 | replaced CTR C42414342 (not in EasyEDA); alt BOCHEN 3296W-1-502 C118907 |
 | POT-10K-RV09 | C42414336 | CTR R09710GS-FB15A7.0-B103-000 | RV09 rotary, THT | 50 mW | 192 | alt trimmer 3296W-1-103 C118954 |
 | CAP-CER-100NF-50V | C254085 | Dersonic CC1H104MC1FD3F6C10MF | THT P=5.08 mm | 50 V | in stock | |
 | CAP-CER-10NF-50V | C2761727 | Dersonic CC1H103ZC1ED3F4D1100 | THT P=5.08 mm | 50 V | in stock | +80/-20 % |

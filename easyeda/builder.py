@@ -285,8 +285,38 @@ def routing_complete(result: dict) -> bool:
         and not result.get("failedNets")
     )
 
+JS_NET_NAMES = "return (await eda.pcb_Drc.getNetRules()).map(r => r.name);"
+
+
+def wait_for_import(b: Bridge, names: list[str], timeout: float = 180, poll: float = 2,
+                    sleep=time.sleep, say=print) -> bool:
+    """importChanges() only OPENS EasyEDA's 'Apply Modifications' window: the nets do not exist on the PCB
+    until someone clicks it. Wait (no Enter key) until every net of the netlist is on the PCB.
+    Found on a real run: without this the net-class and net-rule steps ran too early and failed."""
+    wanted, waited, told = set(names), 0.0, False
+    while waited <= timeout:
+        try:
+            have = set(b.run(JS_NET_NAMES) or [])
+        except BridgeError:
+            have = set()
+        if wanted <= have:
+            if told:
+                say("  Changes applied.")
+            return True
+        if not told:
+            say("  EasyEDA is showing an 'Apply Modifications' window: CLICK IT (then wait). Waiting...")
+            told = True
+        sleep(poll)
+        waited += poll
+    return False
+
+
 def stage_pcb(b: Bridge, netlist: Netlist) -> bool:
     print("  import from schematic:", b.run(JS_IMPORT))
+    if not wait_for_import(b, [n.name for n in netlist.nets]):
+        print("  ERROR: the nets never appeared on the PCB. In EasyEDA click 'Apply Modifications' "
+              "(Design > Update/Convert Schematic to PCB) and run this stage again.")
+        return False
     print("  net classes:", b.run(js_net_classes(net_classes(netlist))))
     print("  applied trace profiles:", b.run(js_apply_net_rules(netlist)))
 

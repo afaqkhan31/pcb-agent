@@ -191,3 +191,41 @@ def test_diode_cathode_k_in_our_catalog_matches_c_in_easyeda():
     assert _same_pin("K", "C")
     assert not _same_pin("C", "K")          # a catalog collector is never taken for a cathode
     assert not _same_pin("A", "C")
+
+
+class _NetBridge:
+    """Fake bridge: each call to getNetRules returns the next answer (list of net names, or an Exception)."""
+    def __init__(self, answers):
+        self.answers = list(answers)
+
+    def run(self, code, timeout=35):
+        a = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+def test_wait_for_import_waits_until_every_net_is_on_the_pcb():
+    from easyeda import builder
+    said = []
+    b = _NetBridge([[], ["GND"], ["GND", "5V", "VIN"]])
+    assert builder.wait_for_import(b, ["GND", "5V", "VIN"], timeout=30, poll=1, sleep=lambda s: None, say=said.append)
+    assert any("CLICK IT" in m for m in said) and said[-1] == "  Changes applied."
+
+
+def test_wait_for_import_is_silent_when_the_nets_are_already_there():
+    from easyeda import builder
+    said = []
+    assert builder.wait_for_import(_NetBridge([["GND"]]), ["GND"], sleep=lambda s: None, say=said.append)
+    assert said == []
+
+
+def test_wait_for_import_gives_up_after_the_timeout():
+    from easyeda import builder
+    assert not builder.wait_for_import(_NetBridge([[]]), ["GND"], timeout=5, poll=1, sleep=lambda s: None, say=lambda m: None)
+
+
+def test_wait_for_import_survives_bridge_hiccups():
+    from easyeda import builder
+    b = _NetBridge([BridgeError("busy"), ["GND"]])
+    assert builder.wait_for_import(b, ["GND"], timeout=10, poll=1, sleep=lambda s: None, say=lambda m: None)

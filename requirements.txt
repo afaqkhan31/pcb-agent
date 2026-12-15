@@ -2,3 +2,5 @@ google-genai
 pydantic>=2
 python-dotenv
 pytest
+openpyxl
+streamlit

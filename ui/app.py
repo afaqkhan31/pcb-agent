@@ -16,8 +16,8 @@ os.chdir(ROOT)                                   # the pipeline writes to output
 
 import streamlit as st  # noqa: E402
 
-from ui.chat import (INTRO, ChatSession, bom_rows, build_design, build_example,  # noqa: E402
-                     example_names, friendly_error)
+from ui.chat import (INTRO, ChatSession, board_command, board_hint, bom_rows, build_design,  # noqa: E402
+                     build_example, example_names, friendly_error)
 
 st.set_page_config(page_title="AI PCB Designer", page_icon="🔌", layout="wide")
 
@@ -104,6 +104,31 @@ if result is not None:
                              mime="text/csv")
         right.download_button("Download design report (Markdown)", result.report,
                               file_name=f"{result.name}_design_report.md", mime="text/markdown")
+        st.subheader("Build the board in EasyEDA")
+        st.caption("Needs EasyEDA Pro open with the bridge running. Open a new empty PCB tab, and click "
+                   "Apply Modifications in EasyEDA when this page tells you to. Takes a few minutes.")
+        col1, col2 = st.columns(2)
+        do_verify = col1.checkbox("Check every part number first", value=True)
+        do_review = col2.checkbox("Review the board at the end", value=True)
+        if st.button("Build in EasyEDA"):
+            import subprocess
+            box, tip, lines = st.empty(), st.empty(), []
+            proc = subprocess.Popen(board_command(result.name, do_verify, do_review), cwd=ROOT,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                    encoding="utf-8", errors="replace")
+            for line in proc.stdout:
+                lines.append(line.rstrip())
+                box.code("\n".join(lines[-40:]))
+                hint = board_hint(line)
+                if hint:
+                    tip.warning(hint)
+            code = proc.wait()
+            tip.empty()
+            if code == 0:
+                st.success("The board is built and checked. Save it in EasyEDA, widen the power tracks "
+                           "if needed, then export the Gerber and PDF files.")
+            else:
+                st.error("The build stopped. Read the last lines above; fix it and press the button again.")
     if result.log:
         with st.expander("Technical log"):
             st.code(result.log)
